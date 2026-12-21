@@ -115,7 +115,66 @@ _REFRESH_LABEL_TO_SECONDS = {
     "15m": 900,
 }
 _REFRESH_SECONDS_TO_LABEL = {v: k for k, v in _REFRESH_LABEL_TO_SECONDS.items()}
+
+_CFG_LABEL_TO_SECONDS = {
+    "Manual": 0,
+    "15s": 15,
+    "30s": 30,
+    "1 min": 60,
+    "5 min": 300,
+    "15 min": 900,
+}
+_CFG_SECONDS_TO_LABEL = {v: k for k, v in _CFG_LABEL_TO_SECONDS.items()}
 _TV_TECHNICALS_REFRESH_SECONDS = 300
+
+
+def _seconds_to_hdr_label(seconds: int) -> str:
+    if seconds in _REFRESH_SECONDS_TO_LABEL:
+        return _REFRESH_SECONDS_TO_LABEL[seconds]
+    return "15m" if seconds > 0 else "Manual"
+
+
+def _seconds_to_cfg_label(seconds: int) -> str:
+    if seconds in _CFG_SECONDS_TO_LABEL:
+        return _CFG_SECONDS_TO_LABEL[seconds]
+    return "15 min" if seconds > 0 else "Manual"
+
+
+def _apply_auto_refresh_seconds(new_sec: int) -> None:
+    """Persist new auto-refresh interval and keep both header and Settings widgets synced."""
+    settings_mgr, _, _, _ = _get_services()
+    settings = st.session_state["user_settings"]
+    hdr_lbl = _seconds_to_hdr_label(new_sec)
+    cfg_lbl = _seconds_to_cfg_label(new_sec)
+
+    # Always synchronize both widget keys before the next render pass
+    st.session_state["hdr_auto_refresh_ctrl"] = hdr_lbl
+    st.session_state["cfg_auto_refresh_sec"] = cfg_lbl
+
+    if new_sec != settings.effective_auto_refresh_seconds:
+        updated = settings.model_copy(
+            update={
+                "auto_refresh_seconds": int(new_sec),
+                "auto_refresh_minutes": int(new_sec // 60) if new_sec >= 60 else 0,
+            }
+        )
+        settings_mgr.save(updated)
+        st.session_state["user_settings"] = updated
+        st.toast(
+            f"Auto-refresco en tiempo real activado cada {hdr_lbl}."
+            if new_sec > 0
+            else "Auto-refresco desactivado (modo manual)."
+        )
+
+
+def _on_header_refresh_change() -> None:
+    picked = st.session_state.get("hdr_auto_refresh_ctrl") or "Manual"
+    _apply_auto_refresh_seconds(_REFRESH_LABEL_TO_SECONDS.get(picked, 0))
+
+
+def _on_settings_refresh_change() -> None:
+    picked = st.session_state.get("cfg_auto_refresh_sec") or "Manual"
+    _apply_auto_refresh_seconds(_CFG_LABEL_TO_SECONDS.get(picked, 0))
 
 
 def _format_timestamp(iso_ts: str | None) -> str:
@@ -302,12 +361,10 @@ def main() -> None:
 
     # Top header bar with live auto-refresh toggle, freshness badge & manual refresh button
     active_refresh_sec = settings.effective_auto_refresh_seconds
-    if active_refresh_sec in _REFRESH_SECONDS_TO_LABEL:
-        current_hdr_label = _REFRESH_SECONDS_TO_LABEL[active_refresh_sec]
-    elif active_refresh_sec > 0:
-        current_hdr_label = "15m"
-    else:
-        current_hdr_label = "Manual"
+    if "hdr_auto_refresh_ctrl" not in st.session_state:
+        st.session_state["hdr_auto_refresh_ctrl"] = _seconds_to_hdr_label(active_refresh_sec)
+    if "cfg_auto_refresh_sec" not in st.session_state:
+        st.session_state["cfg_auto_refresh_sec"] = _seconds_to_cfg_label(active_refresh_sec)
 
     hdr_left, hdr_auto, hdr_status, hdr_btn = st.columns(
         [1.75, 1.95, 1.80, 0.75],
@@ -320,34 +377,14 @@ def main() -> None:
             unsafe_allow_html=True,
         )
     with hdr_auto:
-        picked_raw = st.segmented_control(
+        st.segmented_control(
             "Auto-refresco",
             options=list(_REFRESH_LABEL_TO_SECONDS.keys()),
-            default=current_hdr_label,
             key="hdr_auto_refresh_ctrl",
+            on_change=_on_header_refresh_change,
             label_visibility="collapsed",
             help="Actualización automática en tiempo real (~1-3s de latencia, sin API key).",
         )
-        picked_label = picked_raw or "Manual"
-        new_sec = _REFRESH_LABEL_TO_SECONDS[picked_label]
-        if new_sec != active_refresh_sec:
-            updated = settings.model_copy(
-                update={
-                    "auto_refresh_seconds": new_sec,
-                    "auto_refresh_minutes": new_sec // 60 if new_sec >= 60 else 0,
-                }
-            )
-            settings_mgr.save(updated)
-            st.session_state["user_settings"] = updated
-            st.session_state.pop("cfg_auto_refresh_sec", None)
-            if picked_raw is None:
-                st.session_state.pop("hdr_auto_refresh_ctrl", None)
-            st.toast(
-                f"Auto-refresco en tiempo real activado cada {picked_label}."
-                if new_sec > 0
-                else "Auto-refresco desactivado (modo manual)."
-            )
-            st.rerun()
 
     source_mode = st.session_state.get("last_refresh_source", "cache")
     is_rt = meta.get("last_data_source") == "live_rt"
@@ -575,6 +612,7 @@ def main() -> None:
             settings=settings,
             on_refresh_market=_refresh_market_data,
             on_sync_catalog=_sync_remote_catalog,
+            on_auto_refresh_change=_on_settings_refresh_change,
         )
 
 

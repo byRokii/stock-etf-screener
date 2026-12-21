@@ -25,6 +25,7 @@ def render_settings_view(
     settings: UserSettings,
     on_refresh_market: Callable[[bool], None],
     on_sync_catalog: Callable[[str], None],
+    on_auto_refresh_change: Callable[[], None] | None = None,
 ) -> None:
     """Render the configuration and catalog management view."""
     st.markdown("### Configuración Local y Catálogo")
@@ -90,28 +91,28 @@ def render_settings_view(
         else:
             current_opt = "Manual"
 
-        selected_raw = st.segmented_control(
-            "Intervalo de auto-refresco en vivo",
-            options=list(refresh_options.keys()),
-            default=current_opt,
-            key="cfg_auto_refresh_sec",
-        )
-        selected_opt = selected_raw or "Manual"
-        selected_sec = refresh_options[selected_opt]
-        if selected_sec != current_sec:
+        if "cfg_auto_refresh_sec" not in st.session_state:
+            st.session_state["cfg_auto_refresh_sec"] = current_opt
+
+        def _fallback_refresh_change() -> None:
+            picked = st.session_state.get("cfg_auto_refresh_sec") or "Manual"
+            new_sec = refresh_options.get(picked, 0)
+            st.session_state["cfg_auto_refresh_sec"] = picked
             updated = settings.model_copy(
                 update={
-                    "auto_refresh_seconds": int(selected_sec),
-                    "auto_refresh_minutes": int(selected_sec // 60) if selected_sec >= 60 else 0,
+                    "auto_refresh_seconds": int(new_sec),
+                    "auto_refresh_minutes": int(new_sec // 60) if new_sec >= 60 else 0,
                 }
             )
             settings_manager.save(updated)
             st.session_state["user_settings"] = updated
-            st.session_state.pop("hdr_auto_refresh_ctrl", None)
-            if selected_raw is None:
-                st.session_state.pop("cfg_auto_refresh_sec", None)
-            st.toast(f"Auto-refresco actualizado: {selected_opt}")
-            st.rerun()
+
+        st.segmented_control(
+            "Intervalo de auto-refresco en vivo",
+            options=list(refresh_options.keys()),
+            key="cfg_auto_refresh_sec",
+            on_change=on_auto_refresh_change or _fallback_refresh_change,
+        )
 
         r1, r2 = st.columns(2)
         with r1:
