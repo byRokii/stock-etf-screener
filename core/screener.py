@@ -199,6 +199,20 @@ def screen_stocks(
         ):
             continue
 
+        # 5b. Multi-timeframe RSI(14) filters on underlying stock
+        rsi_val = stock_quote.get_rsi(active_filters.rsi_timeframe) if stock_quote else None
+        if active_filters.rsi_zone != "Todas":
+            if rsi_val is None:
+                continue
+            if active_filters.rsi_zone == "Sobreventa (<=30)" and rsi_val > 30.0:
+                continue
+            if active_filters.rsi_zone == "Neutral (30-70)" and not (30.0 < rsi_val < 70.0):
+                continue
+            if active_filters.rsi_zone == "Sobrecompra (>=70)" and rsi_val < 70.0:
+                continue
+        if not _matches_numeric_bounds(rsi_val, active_filters.min_rsi, active_filters.max_rsi):
+            continue
+
         # 6. Enrich & filter linked ETFs
         enriched_etfs: list[EnrichedETF] = []
         matching_before_liquidity = 0
@@ -307,8 +321,87 @@ def compute_kpis(results: list[ScreenerStockResult]) -> dict:
     }
 
 
-def results_to_dataframe(results: list[ScreenerStockResult], include_earnings: bool = False) -> pd.DataFrame:
+def classify_rsi_zone(rsi: Optional[float]) -> str:
+    """Classify RSI(14) value into human-readable zone."""
+    if rsi is None:
+        return "N/D"
+    if rsi <= 30.0:
+        return "Sobreventa"
+    if rsi >= 70.0:
+        return "Sobrecompra"
+    return "Neutral"
+
+
+def compute_rsi_summary(
+    results: list[ScreenerStockResult],
+    timeframe: str = "1D",
+) -> dict:
+    """Compute oversold/overbought counts for the active timeframe and multi-TF confluences."""
+    oversold = 0
+    neutral = 0
+    overbought = 0
+    missing = 0
+    multi_tf_oversold = 0
+    multi_tf_overbought = 0
+
+    for item in results:
+        q = item.quote
+        val = q.get_rsi(timeframe) if q else None
+        if val is None:
+            missing += 1
+        elif val <= 30.0:
+            oversold += 1
+        elif val >= 70.0:
+            overbought += 1
+        else:
+            neutral += 1
+
+        if q is not None:
+            vals = [v for v in (q.rsi_1h, q.rsi_4h, q.rsi_1d, q.rsi_1w) if v is not None]
+            if sum(1 for v in vals if v <= 30.0) >= 2:
+                multi_tf_oversold += 1
+            if sum(1 for v in vals if v >= 70.0) >= 2:
+                multi_tf_overbought += 1
+
+    return {
+        "timeframe": timeframe,
+        "oversold": oversold,
+        "neutral": neutral,
+        "overbought": overbought,
+        "missing": missing,
+        "multi_tf_oversold": multi_tf_oversold,
+        "multi_tf_overbought": multi_tf_overbought,
+    }
+
+
+def _describe_rsi_confluence(q: Optional[MarketQuote]) -> str:
+    if q is None:
+        return "Sin datos"
+    tf_pairs = [("1H", q.rsi_1h), ("4H", q.rsi_4h), ("1D", q.rsi_1d), ("1W", q.rsi_1w)]
+    valid = [(tf, v) for tf, v in tf_pairs if v is not None]
+    if not valid:
+        return "Sin datos"
+
+    os_tfs = [tf for tf, v in valid if v <= 30.0]
+    ob_tfs = [tf for tf, v in valid if v >= 70.0]
+    if len(os_tfs) >= 2:
+        return f"Sobreventa ({'/'.join(os_tfs)})"
+    if len(ob_tfs) >= 2:
+        return f"Sobrecompra ({'/'.join(ob_tfs)})"
+    if len(os_tfs) == 1:
+        return f"Sobreventa {os_tfs[0]}"
+    if len(ob_tfs) == 1:
+        return f"Sobrecompra {ob_tfs[0]}"
+    return "Neutral"
+
+
+def results_to_dataframe(
+    results: list[ScreenerStockResult],
+    include_earnings: bool = False,
+    rsi_timeframe: str = "1D",
+) -> pd.DataFrame:
     """Convert filtered stock results into a tabular pandas DataFrame for display or export."""
+    rsi_col = f"RSI ({rsi_timeframe})"
     rows: list[dict] = []
     for item in results:
         q = item.quote
@@ -322,6 +415,7 @@ def results_to_dataframe(results: list[ScreenerStockResult], include_earnings: b
             "Cambio 1D (%)": q.change_pct if q else None,
             "Pre-Market (%)": q.premarket_change_pct if q else None,
             "RVOL": q.rvol if q else None,
+            rsi_col: round(q.get_rsi(rsi_timeframe), 1) if (q and q.get_rsi(rsi_timeframe) is not None) else None,
             "Dollar Vol ($)": q.effective_dollar_volume if q else None,
             "1W (%)": q.perf_1w if q else None,
             "1M (%)": q.perf_1m if q else None,
@@ -337,13 +431,49 @@ def results_to_dataframe(results: list[ScreenerStockResult], include_earnings: b
     return pd.DataFrame(rows)
 
 
-def etfs_to_dataframe(stock_result: ScreenerStockResult) -> pd.DataFrame:
+def rsi_matrix_to_dataframe(results: list[ScreenerStockResult]) -> pd.DataFrame:
+    """Build multi-timeframe RSI(14) matrix (1H, 4H, 1D, 1W) with linked Long/Short ETFs."""
+    rows: list[dict] = []
+    for item in results:
+        q = item.quote
+        long_etfs = [
+            f"{e.definition.symbol} ({e.definition.leverage})"
+            for e in item.etfs
+            if e.definition.direction == "Long"
+        ]
+        short_etfs = [
+            f"{e.definition.symbol} ({e.definition.leverage})"
+            for e in item.etfs
+            if e.definition.direction == "Short"
+        ]
+        rows.append(
+            {
+                "Ticker": item.entry.ticker,
+                "Empresa": item.entry.name,
+                "Sector": item.entry.sector,
+                "Precio ($)": q.price if q else None,
+                "Cambio 1D (%)": q.change_pct if q else None,
+                "RSI 1H": round(q.rsi_1h, 1) if (q and q.rsi_1h is not None) else None,
+                "RSI 4H": round(q.rsi_4h, 1) if (q and q.rsi_4h is not None) else None,
+                "RSI 1D": round(q.rsi_1d, 1) if (q and q.rsi_1d is not None) else None,
+                "RSI 1W": round(q.rsi_1w, 1) if (q and q.rsi_1w is not None) else None,
+                "Confluencia": _describe_rsi_confluence(q),
+                "ETFs Long": ", ".join(long_etfs) if long_etfs else "—",
+                "ETFs Short": ", ".join(short_etfs) if short_etfs else "—",
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def etfs_to_dataframe(stock_result: ScreenerStockResult, rsi_timeframe: str = "1D") -> pd.DataFrame:
     """Convert a selected stock's linked ETFs into a clean pandas DataFrame."""
+    rsi_col = f"RSI ({rsi_timeframe})"
     rows: list[dict] = []
     for etf in stock_result.etfs:
         d = etf.definition
         q = etf.quote
         liq_badge = "OK" if etf.is_liquid else f"⚠ Baja liquidez ({'; '.join(etf.illiquidity_reasons)})"
+        rsi_val = q.get_rsi(rsi_timeframe) if q else None
         rows.append(
             {
                 "ETF": d.symbol,
@@ -355,6 +485,7 @@ def etfs_to_dataframe(stock_result: ScreenerStockResult) -> pd.DataFrame:
                 "Cambio 1D (%)": q.change_pct if q else None,
                 "Pre-Market (%)": q.premarket_change_pct if q else None,
                 "RVOL": q.rvol if q else None,
+                rsi_col: round(rsi_val, 1) if rsi_val is not None else None,
                 "Vol. Promedio": q.avg_volume if q else None,
                 "Dollar Vol ($)": q.effective_dollar_volume if q else None,
                 "1W (%)": q.perf_1w if q else None,

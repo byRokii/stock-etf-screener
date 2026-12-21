@@ -1,6 +1,6 @@
 # Stock & ETF Screener (Dashboard Local Modular y Portable)
 
-Dashboard local de escritorio en modo oscuro para filtrar acciones subyacentes del mercado estadounidense y explorar de forma jerárquica (**Padre → Hijos**) sus **ETFs asociados** (*Single-Stock* apalancados/inversos, *Sector* e *Index*), con control obligatorio de liquidez y comparativa de **Volatility Decay** (1D, 1W, 1M).
+Dashboard local de escritorio en modo oscuro para filtrar acciones subyacentes del mercado estadounidense y explorar de forma jerárquica (**Padre → Hijos**) sus **ETFs asociados** (*Single-Stock* apalancados/inversos, *Sector* e *Index*), con control obligatorio de liquidez, **Monitor RSI(14) Multi-Temporalidad (`1H · 4H · 1D · 1W`)** y comparativa de **Volatility Decay** (1D, 1W, 1M).
 
 ---
 

@@ -238,7 +238,30 @@ def _render_volatility_decay_section(stock_result: ScreenerStockResult) -> None:
             st.caption("Actualiza los datos de mercado para visualizar el gráfico de decay.")
 
 
-def render_detail_panel(stock_result: ScreenerStockResult) -> None:
+def _rsi_pill_html(tf: str, value: Optional[float]) -> str:
+    if value is None:
+        return (
+            f'<span style="display:inline-flex;align-items:center;gap:6px;background:#131926;'
+            f'border:1px solid #1E293B;border-radius:8px;padding:5px 10px;font-size:12px;color:#64748B;">'
+            f'<strong>RSI {tf}</strong> <span>N/D</span></span>'
+        )
+    if value <= 30.0:
+        color, bg, border, tag = "#00E676", "rgba(0,230,118,0.12)", "rgba(0,230,118,0.35)", "Sobreventa"
+    elif value >= 70.0:
+        color, bg, border, tag = "#FF5252", "rgba(255,82,82,0.14)", "rgba(255,82,82,0.38)", "Sobrecompra"
+    else:
+        color, bg, border, tag = "#E2E8F0", "#131926", "#1E293B", "Neutral"
+    return (
+        f'<span style="display:inline-flex;align-items:center;gap:7px;background:{bg};'
+        f'border:1px solid {border};border-radius:8px;padding:5px 11px;font-size:12px;">'
+        f'<span style="color:#94A3B8;font-weight:600;">RSI {tf}</span>'
+        f'<strong style="color:{color};font-size:13px;">{value:.1f}</strong>'
+        f'<span style="color:{color};font-size:11px;opacity:0.9;">{tag}</span>'
+        f"</span>"
+    )
+
+
+def render_detail_panel(stock_result: ScreenerStockResult, rsi_timeframe: str = "1D") -> None:
     """Render the child detail panel for the currently selected underlying stock."""
     entry = stock_result.entry
     q = stock_result.quote
@@ -290,6 +313,22 @@ def render_detail_panel(stock_result: ScreenerStockResult) -> None:
         delta_color="off",
     )
 
+    # Compact Multi-TF RSI(14) strip for the underlying stock
+    rsi_pills = "".join(
+        [
+            _rsi_pill_html("1H", q.rsi_1h if q else None),
+            _rsi_pill_html("4H", q.rsi_4h if q else None),
+            _rsi_pill_html("1D", q.rsi_1d if q else None),
+            _rsi_pill_html("1W", q.rsi_1w if q else None),
+        ]
+    )
+    st.markdown(
+        f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0 14px 0;">'
+        f'<span style="font-size:12px;color:#94A3B8;font-weight:700;margin-right:2px;">RSI(14) Multi-TF:</span>'
+        f"{rsi_pills}</div>",
+        unsafe_allow_html=True,
+    )
+
     # Optional Finnhub earnings & news block
     if earnings is not None:
         with st.expander(
@@ -336,7 +375,8 @@ def render_detail_panel(stock_result: ScreenerStockResult) -> None:
                     st.markdown(_etf_badge_html(stock_result.etfs[idx + offset]), unsafe_allow_html=True)
 
     # Structured ETF table for sorting/scanning
-    etf_df = etfs_to_dataframe(stock_result)
+    rsi_col = f"RSI ({rsi_timeframe})"
+    etf_df = etfs_to_dataframe(stock_result, rsi_timeframe=rsi_timeframe)
     st.dataframe(
         etf_df,
         width="stretch",
@@ -346,6 +386,7 @@ def render_detail_panel(stock_result: ScreenerStockResult) -> None:
             "Cambio 1D (%)": st.column_config.NumberColumn(format="%+.2f%%"),
             "Pre-Market (%)": st.column_config.NumberColumn(format="%+.2f%%"),
             "RVOL": st.column_config.NumberColumn(format="%.2fx"),
+            rsi_col: st.column_config.NumberColumn(rsi_col, format="%.1f", width="small"),
             "Vol. Promedio": st.column_config.NumberColumn(format="%,.0f"),
             "Dollar Vol ($)": st.column_config.NumberColumn(format="$%,.0f"),
             "1W (%)": st.column_config.NumberColumn(format="%+.2f%%"),

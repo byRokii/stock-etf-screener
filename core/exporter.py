@@ -51,6 +51,10 @@ def export_to_csv(results: list[ScreenerStockResult], include_earnings: bool = F
         "change_pct",
         "premarket_change_pct",
         "rvol",
+        "rsi_1h",
+        "rsi_4h",
+        "rsi_1d",
+        "rsi_1w",
         "dollar_volume",
         "perf_1w",
         "perf_1m",
@@ -87,6 +91,10 @@ def export_to_csv(results: list[ScreenerStockResult], include_earnings: bool = F
                 round(q.premarket_change_pct, 2) if (q and q.premarket_change_pct is not None) else ""
             ),
             "rvol": round(q.rvol, 2) if (q and q.rvol is not None) else "",
+            "rsi_1h": round(q.rsi_1h, 1) if (q and q.rsi_1h is not None) else "",
+            "rsi_4h": round(q.rsi_4h, 1) if (q and q.rsi_4h is not None) else "",
+            "rsi_1d": round(q.rsi_1d, 1) if (q and q.rsi_1d is not None) else "",
+            "rsi_1w": round(q.rsi_1w, 1) if (q and q.rsi_1w is not None) else "",
             "dollar_volume": (
                 round(q.effective_dollar_volume, 2)
                 if (q and q.effective_dollar_volume is not None)
@@ -113,6 +121,7 @@ def export_to_markdown(
     results: list[ScreenerStockResult],
     last_updated: Optional[str] = None,
     include_earnings: bool = False,
+    rsi_timeframe: str = "1D",
 ) -> str:
     """Export filtered results as a clean Markdown summary ready for trading communities."""
     kpis = compute_kpis(results)
@@ -140,6 +149,7 @@ def export_to_markdown(
         "1D %",
         "Pre-Mkt",
         "RVOL",
+        f"RSI {rsi_timeframe}",
         "Dollar Vol",
         "ETFs Vinculados",
     ]
@@ -159,6 +169,9 @@ def export_to_markdown(
             warn = " ⚠" if not etf.is_liquid else ""
             etf_badges.append(f"`{d.symbol}` {d.direction} {d.leverage} ({chg}){warn}")
 
+        rsi_val = q.get_rsi(rsi_timeframe) if q else None
+        rsi_str = f"{rsi_val:.1f}" if rsi_val is not None else "N/D"
+
         row_cells = [
             f"**{item.entry.ticker}**",
             item.entry.sector,
@@ -167,6 +180,7 @@ def export_to_markdown(
             _fmt_pct(q.change_pct if q else None),
             _fmt_pct(q.premarket_change_pct if q else None),
             _fmt_rvol(q.rvol if q else None),
+            rsi_str,
             _fmt_compact_dollars(q.effective_dollar_volume if q else None),
             "<br>".join(etf_badges) if etf_badges else "—",
         ]

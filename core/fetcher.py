@@ -38,6 +38,10 @@ TV_COLUMNS = [
     "Volatility.D",
     "Perf.W",
     "Perf.1M",
+    "RSI|60",
+    "RSI|240",
+    "RSI",
+    "RSI|1W",
 ]
 
 _PRIMARY_EXCHANGES = {
@@ -189,6 +193,10 @@ class TradingViewFetcher:
                     perf_1d=change_pct,
                     perf_1w=_to_float(row.get("Perf.W")),
                     perf_1m=_to_float(row.get("Perf.1M")),
+                    rsi_1h=_to_float(row.get("RSI|60")),
+                    rsi_4h=_to_float(row.get("RSI|240")),
+                    rsi_1d=_to_float(row.get("RSI")),
+                    rsi_1w=_to_float(row.get("RSI|1W")),
                     updated_at=now,
                 )
 

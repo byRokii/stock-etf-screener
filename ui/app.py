@@ -19,6 +19,7 @@ from core.exporter import export_to_csv, export_to_markdown
 from core.fetcher import MarketDataService
 from core.screener import compute_kpis, results_to_dataframe, screen_stocks
 from ui.detail_panel import render_detail_panel
+from ui.rsi_view import render_rsi_view
 from ui.settings_view import render_settings_view
 from ui.sidebar import render_sidebar
 
@@ -259,15 +260,27 @@ def main() -> None:
     if st.session_state.get("last_refresh_errors"):
         st.warning("Aviso de última actualización: " + " | ".join(st.session_state["last_refresh_errors"]))
 
-    tab_screener, tab_settings = st.tabs(["Screener (Padre → Hijos)", "Configuración y Catálogo"])
+    results = screen_stocks(
+        catalog_entries=catalog_entries,
+        quotes=quotes,
+        earnings_map=earnings_map,
+        filters=filters,
+    )
+    rsi_tf = filters.rsi_timeframe
+    rsi_col = f"RSI ({rsi_tf})"
+
+    # Helpful one-time hint when upgrading from an older SQLite cache before RSI existed
+    if quotes and not any(q.rsi_1d is not None for q in quotes.values()):
+        st.info(
+            "Se activó el monitor de **RSI(14) Multi-TF (1H / 4H / 1D / 1W)**. "
+            "Haz clic en **Actualizar** (arriba a la derecha) para poblar los valores de RSI en tu caché local."
+        )
+
+    tab_screener, tab_rsi, tab_settings = st.tabs(
+        ["Screener (Padre → Hijos)", "Monitor RSI (Multi-TF)", "Configuración y Catálogo"]
+    )
 
     with tab_screener:
-        results = screen_stocks(
-            catalog_entries=catalog_entries,
-            quotes=quotes,
-            earnings_map=earnings_map,
-            filters=filters,
-        )
         kpis = compute_kpis(results)
         has_finnhub_data = bool(earnings_map)
 
@@ -325,6 +338,7 @@ def main() -> None:
                 results,
                 last_updated=meta.get("last_market_refresh_at"),
                 include_earnings=has_finnhub_data,
+                rsi_timeframe=rsi_tf,
             )
             st.download_button(
                 "Descargar Markdown",
@@ -344,7 +358,11 @@ def main() -> None:
                 "Ninguna acción coincide con los filtros actuales. Ajusta los controles en el panel lateral."
             )
         else:
-            df = results_to_dataframe(results, include_earnings=has_finnhub_data)
+            df = results_to_dataframe(
+                results,
+                include_earnings=has_finnhub_data,
+                rsi_timeframe=rsi_tf,
+            )
 
             col_config = {
                 "Ticker": st.column_config.TextColumn("Ticker", width="small"),
@@ -355,6 +373,7 @@ def main() -> None:
                 "Cambio 1D (%)": st.column_config.NumberColumn("1D %", format="%+.2f%%"),
                 "Pre-Market (%)": st.column_config.NumberColumn("Pre-Mkt %", format="%+.2f%%"),
                 "RVOL": st.column_config.NumberColumn("RVOL", format="%.2fx"),
+                rsi_col: st.column_config.NumberColumn(rsi_col, format="%.1f", width="small"),
                 "Dollar Vol ($)": st.column_config.NumberColumn("Dollar Vol", format="$%,.0f"),
                 "1W (%)": st.column_config.NumberColumn("1W %", format="%+.2f%%"),
                 "1M (%)": st.column_config.NumberColumn("1M %", format="%+.2f%%"),
@@ -409,7 +428,10 @@ def main() -> None:
 
             selected_result = next(r for r in results if r.entry.ticker == selected_ticker)
             st.divider()
-            render_detail_panel(selected_result)
+            render_detail_panel(selected_result, rsi_timeframe=rsi_tf)
+
+    with tab_rsi:
+        render_rsi_view(results=results, active_timeframe=rsi_tf)
 
     with tab_settings:
         render_settings_view(

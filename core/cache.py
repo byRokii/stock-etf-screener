@@ -51,6 +51,10 @@ class MarketCache:
                     perf_1d REAL,
                     perf_1w REAL,
                     perf_1m REAL,
+                    rsi_1h REAL,
+                    rsi_4h REAL,
+                    rsi_1d REAL,
+                    rsi_1w REAL,
                     updated_at TEXT NOT NULL
                 );
 
@@ -84,6 +88,16 @@ class MarketCache:
                 );
                 """
             )
+            self._migrate_schema(conn)
+
+    def _migrate_schema(self, conn: sqlite3.Connection) -> None:
+        """Safely add newly introduced columns to existing local SQLite databases."""
+        existing_cols = {
+            row["name"] for row in conn.execute("PRAGMA table_info(market_quotes)").fetchall()
+        }
+        for col in ("rsi_1h", "rsi_4h", "rsi_1d", "rsi_1w"):
+            if col not in existing_cols:
+                conn.execute(f"ALTER TABLE market_quotes ADD COLUMN {col} REAL;")
 
     def upsert_quotes(self, quotes: list[MarketQuote], source_label: str = "live") -> int:
         """Store latest quote snapshots and append to short rolling history."""
@@ -99,8 +113,9 @@ class MarketCache:
                         symbol, asset_kind, name, exchange, price, change_pct,
                         premarket_change_pct, volume, avg_volume, dollar_volume,
                         avg_dollar_volume, rvol, beta, volatility_d,
-                        perf_1d, perf_1w, perf_1m, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        perf_1d, perf_1w, perf_1m,
+                        rsi_1h, rsi_4h, rsi_1d, rsi_1w, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(symbol) DO UPDATE SET
                         asset_kind = excluded.asset_kind,
                         name = excluded.name,
@@ -118,6 +133,10 @@ class MarketCache:
                         perf_1d = excluded.perf_1d,
                         perf_1w = excluded.perf_1w,
                         perf_1m = excluded.perf_1m,
+                        rsi_1h = excluded.rsi_1h,
+                        rsi_4h = excluded.rsi_4h,
+                        rsi_1d = excluded.rsi_1d,
+                        rsi_1w = excluded.rsi_1w,
                         updated_at = excluded.updated_at
                     """,
                     (
@@ -138,6 +157,10 @@ class MarketCache:
                         q.perf_1d,
                         q.perf_1w,
                         q.perf_1m,
+                        q.rsi_1h,
+                        q.rsi_4h,
+                        q.rsi_1d,
+                        q.rsi_1w,
                         ts,
                     ),
                 )
@@ -205,6 +228,10 @@ class MarketCache:
                 perf_1d=row["perf_1d"],
                 perf_1w=row["perf_1w"],
                 perf_1m=row["perf_1m"],
+                rsi_1h=row["rsi_1h"],
+                rsi_4h=row["rsi_4h"],
+                rsi_1d=row["rsi_1d"],
+                rsi_1w=row["rsi_1w"],
                 updated_at=row["updated_at"],
             )
             result[quote.symbol] = quote

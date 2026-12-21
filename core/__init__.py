@@ -20,11 +20,14 @@ from core.models import (
     get_runtime_dir,
 )
 from core.screener import (
+    classify_rsi_zone,
     compute_kpis,
+    compute_rsi_summary,
     compute_volatility_decay,
     etfs_to_dataframe,
     evaluate_etf_liquidity,
     results_to_dataframe,
+    rsi_matrix_to_dataframe,
     screen_stocks,
 )
 from core.updater import (
@@ -59,7 +62,9 @@ __all__ = [
     "apply_update_from_zip_bytes",
     "apply_update_from_zip_file",
     "check_github_latest_commit",
+    "classify_rsi_zone",
     "compute_kpis",
+    "compute_rsi_summary",
     "compute_volatility_decay",
     "download_and_apply_github_update",
     "etfs_to_dataframe",
@@ -71,6 +76,7 @@ __all__ = [
     "get_runtime_dir",
     "merge_catalogs",
     "results_to_dataframe",
+    "rsi_matrix_to_dataframe",
     "screen_stocks",
     "validate_catalog_payload",
 ]

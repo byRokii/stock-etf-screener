@@ -29,6 +29,11 @@ def _reset_filter_state(settings: UserSettings) -> None:
     st.session_state["flt_min_premarket"] = -25.0
     st.session_state["flt_max_premarket"] = 25.0
     st.session_state["flt_min_rvol"] = 0.0
+    st.session_state["flt_rsi_tf"] = "1D"
+    st.session_state["flt_rsi_zone"] = "Todas"
+    st.session_state["flt_use_rsi_range"] = False
+    st.session_state["flt_min_rsi"] = 0.0
+    st.session_state["flt_max_rsi"] = 100.0
     st.session_state["flt_min_etf_avg_vol"] = int(settings.default_min_etf_avg_volume)
     st.session_state["flt_min_etf_dvol_m"] = round(
         settings.default_min_etf_dollar_volume / 1_000_000.0, 2
@@ -190,6 +195,35 @@ def render_sidebar(
                 )
 
         st.divider()
+        st.markdown("#### Filtros de RSI (14)")
+        rsi_tf_picked = st.segmented_control(
+            "Temporalidad RSI",
+            options=["1H", "4H", "1D", "1W"],
+            key="flt_rsi_tf",
+        )
+        rsi_timeframe = rsi_tf_picked or "1D"
+
+        rsi_zone = st.radio(
+            "Zona RSI",
+            options=["Todas", "Sobreventa (<=30)", "Neutral (30-70)", "Sobrecompra (>=70)"],
+            key="flt_rsi_zone",
+        )
+
+        use_rsi_range = st.checkbox("Rango RSI personalizado (0–100)", key="flt_use_rsi_range")
+        min_rsi = None
+        max_rsi = None
+        if use_rsi_range:
+            r1, r2 = st.columns(2)
+            with r1:
+                min_rsi = st.number_input(
+                    "RSI Mín", min_value=0.0, max_value=100.0, step=1.0, format="%.1f", key="flt_min_rsi"
+                )
+            with r2:
+                max_rsi = st.number_input(
+                    "RSI Máx", min_value=0.0, max_value=100.0, step=1.0, format="%.1f", key="flt_max_rsi"
+                )
+
+        st.divider()
         if st.button("Restablecer filtros", width="stretch"):
             _reset_filter_state(settings)
             st.rerun()
@@ -210,6 +244,10 @@ def render_sidebar(
         min_premarket_pct=min_premarket,
         max_premarket_pct=max_premarket,
         min_rvol=min_rvol_val if min_rvol_val > 0 else None,
+        rsi_timeframe=rsi_timeframe,  # type: ignore[arg-type]
+        rsi_zone=rsi_zone,  # type: ignore[arg-type]
+        min_rsi=min_rsi,
+        max_rsi=max_rsi,
         min_etf_avg_volume=float(min_etf_avg_vol),
         min_etf_dollar_volume=float(min_etf_dvol_m) * 1_000_000.0,
         hide_illiquid_etfs=hide_illiquid,

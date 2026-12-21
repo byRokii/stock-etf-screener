@@ -182,12 +182,27 @@ class MarketQuote(BaseModel):
     perf_1d: Optional[float] = None
     perf_1w: Optional[float] = None
     perf_1m: Optional[float] = None
+    rsi_1h: Optional[float] = None
+    rsi_4h: Optional[float] = None
+    rsi_1d: Optional[float] = None
+    rsi_1w: Optional[float] = None
     updated_at: Optional[str] = None
 
     @field_validator("symbol")
     @classmethod
     def normalize_symbol(cls, v: str) -> str:
         return v.strip().upper()
+
+    def get_rsi(self, timeframe: str = "1D") -> Optional[float]:
+        """Return RSI(14) for the requested timeframe ('1H', '4H', '1D', or '1W')."""
+        tf = timeframe.strip().upper()
+        mapping = {
+            "1H": self.rsi_1h,
+            "4H": self.rsi_4h,
+            "1D": self.rsi_1d,
+            "1W": self.rsi_1w,
+        }
+        return mapping.get(tf, self.rsi_1d)
 
     @property
     def effective_dollar_volume(self) -> Optional[float]:
@@ -268,6 +283,10 @@ class ScreenerFilters(BaseModel):
     min_premarket_pct: Optional[float] = None
     max_premarket_pct: Optional[float] = None
     min_rvol: Optional[float] = None
+    rsi_timeframe: Literal["1H", "4H", "1D", "1W"] = "1D"
+    rsi_zone: Literal["Todas", "Sobreventa (<=30)", "Neutral (30-70)", "Sobrecompra (>=70)"] = "Todas"
+    min_rsi: Optional[float] = None
+    max_rsi: Optional[float] = None
     min_etf_avg_volume: float = Field(default=0.0, ge=0.0)
     min_etf_dollar_volume: float = Field(default=0.0, ge=0.0)
     hide_illiquid_etfs: bool = False
