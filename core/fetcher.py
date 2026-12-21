@@ -18,13 +18,16 @@ from core.cache import MarketCache
 from core.catalog import CatalogManager
 from core.models import EarningsInfo, MarketQuote, NewsItem, StockCatalogEntry, utc_now_iso
 
-TRADINGVIEW_SCANNER_URL = "https://scanner.tradingview.com/america/scan"
+TRADINGVIEW_SCANNER_BASE = "https://scanner.tradingview.com"
+TRADINGVIEW_SCANNER_URL = f"{TRADINGVIEW_SCANNER_BASE}/america/scan"
+DEFAULT_TV_MARKETS = ("america", "korea", "china", "taiwan", "hongkong")
 FINNHUB_BASE_URL = "https://finnhub.io/api/v1"
 
 TV_COLUMNS = [
     "name",
     "description",
     "exchange",
+    "currency",
     "type",
     "close",
     "change",
@@ -51,6 +54,12 @@ _PRIMARY_EXCHANGES = {
     "ARCA": 3,
     "CBOE": 4,
     "BATS": 5,
+    "KRX": 6,
+    "SSE": 7,
+    "SZSE": 8,
+    "TWSE": 9,
+    "TPEX": 10,
+    "HKEX": 11,
 }
 
 
@@ -80,15 +89,17 @@ class RefreshReport:
 
 
 class TradingViewFetcher:
-    """Batch client for TradingView's public US scanner endpoint (stocks + ETFs in one request)."""
+    """Batch client for TradingView's public multi-market scanner endpoints (US + KR/CN/TW/HK)."""
 
     def __init__(
         self,
         endpoint: str = TRADINGVIEW_SCANNER_URL,
+        markets: tuple[str, ...] = DEFAULT_TV_MARKETS,
         timeout: float = 15.0,
         session: Optional[requests.Session] = None,
     ) -> None:
         self.endpoint = endpoint
+        self.markets = markets
         self.timeout = timeout
         self.session = session or requests.Session()
         self.session.headers.update(
@@ -101,28 +112,38 @@ class TradingViewFetcher:
             }
         )
 
-    def fetch_batch(
+    def _market_endpoint(self, market: str) -> str:
+        if market == "america" and self.endpoint:
+            return self.endpoint
+        return f"{TRADINGVIEW_SCANNER_BASE}/{market}/scan"
+
+    def _query_market_batch(
         self,
-        stock_symbols: Iterable[str],
-        etf_symbols: Iterable[str],
-        chunk_size: int = 200,
-    ) -> tuple[list[MarketQuote], list[str]]:
-        """Query TradingView Scanner in batch for both stocks and ETFs.
+        market: str,
+        pending_symbols: list[str],
+        stock_set: set[str],
+        etf_set: set[str],
+        now: str,
+        chunk_size: int,
+    ) -> dict[str, tuple[tuple[int, float], MarketQuote]]:
+        """Query a single TradingView regional market scanner for pending symbols."""
+        # Map query aliases -> canonical catalog symbol (e.g., HKEX uses '7747' for catalog '07747')
+        alias_to_canonical: dict[str, str] = {}
+        query_symbols: list[str] = []
+        for sym in pending_symbols:
+            alias_to_canonical[sym] = sym
+            query_symbols.append(sym)
+            if market == "hongkong" and sym.isdigit() and sym.startswith("0"):
+                stripped = sym.lstrip("0")
+                if stripped and stripped not in alias_to_canonical:
+                    alias_to_canonical[stripped] = sym
+                    query_symbols.append(stripped)
 
-        Returns:
-            (quotes, missing_symbols)
-        """
-        stock_set = {s.strip().upper() for s in stock_symbols if s and s.strip()}
-        etf_set = {s.strip().upper() for s in etf_symbols if s and s.strip()}
-        all_symbols = sorted(stock_set | etf_set)
-        if not all_symbols:
-            return [], []
-
-        now = utc_now_iso()
         best_rows: dict[str, tuple[tuple[int, float], MarketQuote]] = {}
+        url = self._market_endpoint(market)
 
-        for start in range(0, len(all_symbols), chunk_size):
-            batch = all_symbols[start : start + chunk_size]
+        for start in range(0, len(query_symbols), chunk_size):
+            batch = query_symbols[start : start + chunk_size]
             payload = {
                 "filter": [
                     {
@@ -132,11 +153,11 @@ class TradingViewFetcher:
                     }
                 ],
                 "options": {"lang": "en"},
-                "markets": ["america"],
+                "markets": [market],
                 "columns": TV_COLUMNS,
                 "range": [0, max(len(batch) * 4, 200)],
             }
-            response = self.session.post(self.endpoint, json=payload, timeout=self.timeout)
+            response = self.session.post(url, json=payload, timeout=self.timeout)
             response.raise_for_status()
             body = response.json()
 
@@ -145,11 +166,13 @@ class TradingViewFetcher:
                 if len(values) < len(TV_COLUMNS):
                     continue
                 row = dict(zip(TV_COLUMNS, values))
-                symbol = str(row.get("name") or "").strip().upper()
-                if not symbol or symbol not in (stock_set | etf_set):
+                raw_symbol = str(row.get("name") or "").strip().upper()
+                canonical_symbol = alias_to_canonical.get(raw_symbol)
+                if not canonical_symbol:
                     continue
 
                 exchange = str(row.get("exchange") or "").strip().upper()
+                currency = str(row.get("currency") or "").strip().upper() or None
                 raw_type = str(row.get("type") or "").strip().lower()
                 price = _to_float(row.get("close"))
                 change_pct = _to_float(row.get("change"))
@@ -171,15 +194,20 @@ class TradingViewFetcher:
                     price * avg_volume if (price is not None and avg_volume is not None) else None
                 )
 
-                asset_kind = "etf" if (symbol in etf_set and symbol not in stock_set) else "stock"
-                if raw_type == "fund" and symbol in etf_set:
+                asset_kind = (
+                    "etf"
+                    if (canonical_symbol in etf_set and canonical_symbol not in stock_set)
+                    else "stock"
+                )
+                if raw_type == "fund" and canonical_symbol in etf_set:
                     asset_kind = "etf"
 
                 quote = MarketQuote(
-                    symbol=symbol,
+                    symbol=canonical_symbol,
                     asset_kind=asset_kind,
                     name=str(row.get("description") or "").strip() or None,
                     exchange=exchange or None,
+                    currency=currency,
                     price=price,
                     change_pct=change_pct,
                     premarket_change_pct=premarket_pct,
@@ -204,14 +232,59 @@ class TradingViewFetcher:
                 vol_score = -(volume or avg_volume or 0.0)
                 rank = (exchange_rank, vol_score)
 
-                prev = best_rows.get(symbol)
+                prev = best_rows.get(canonical_symbol)
                 if prev is None or rank < prev[0]:
-                    best_rows[symbol] = (rank, quote)
+                    best_rows[canonical_symbol] = (rank, quote)
 
-        quotes = [entry[1] for _, entry in sorted(best_rows.items())]
-        found = set(best_rows.keys())
-        missing = [sym for sym in all_symbols if sym not in found]
-        return quotes, missing
+        return best_rows
+
+    def fetch_batch(
+        self,
+        stock_symbols: Iterable[str],
+        etf_symbols: Iterable[str],
+        chunk_size: int = 200,
+    ) -> tuple[list[MarketQuote], list[str]]:
+        """Query TradingView Scanner across US and regional markets (KR/CN/TW/HK) for missing symbols.
+
+        Returns:
+            (quotes, missing_symbols)
+        """
+        stock_set = {s.strip().upper() for s in stock_symbols if s and s.strip()}
+        etf_set = {s.strip().upper() for s in etf_symbols if s and s.strip()}
+        all_symbols = sorted(stock_set | etf_set)
+        if not all_symbols:
+            return [], []
+
+        now = utc_now_iso()
+        found_quotes: dict[str, MarketQuote] = {}
+        pending = list(all_symbols)
+
+        for idx, market in enumerate(self.markets):
+            if not pending:
+                break
+            try:
+                market_hits = self._query_market_batch(
+                    market=market,
+                    pending_symbols=pending,
+                    stock_set=stock_set,
+                    etf_set=etf_set,
+                    now=now,
+                    chunk_size=chunk_size,
+                )
+            except requests.RequestException:
+                # Re-raise only if the primary market fails completely; regional fallbacks fail soft
+                if idx == 0:
+                    raise
+                continue
+
+            for sym, (_, quote) in market_hits.items():
+                if sym not in found_quotes:
+                    found_quotes[sym] = quote
+
+            pending = [sym for sym in pending if sym not in found_quotes]
+
+        quotes = [found_quotes[sym] for sym in sorted(found_quotes.keys())]
+        return quotes, pending
 
 
 class FinnhubClient:

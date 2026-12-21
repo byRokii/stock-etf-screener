@@ -38,6 +38,7 @@ class MarketCache:
                     asset_kind TEXT NOT NULL,
                     name TEXT,
                     exchange TEXT,
+                    currency TEXT,
                     price REAL,
                     change_pct REAL,
                     premarket_change_pct REAL,
@@ -95,9 +96,16 @@ class MarketCache:
         existing_cols = {
             row["name"] for row in conn.execute("PRAGMA table_info(market_quotes)").fetchall()
         }
-        for col in ("rsi_1h", "rsi_4h", "rsi_1d", "rsi_1w"):
+        migrations = {
+            "currency": "TEXT",
+            "rsi_1h": "REAL",
+            "rsi_4h": "REAL",
+            "rsi_1d": "REAL",
+            "rsi_1w": "REAL",
+        }
+        for col, col_type in migrations.items():
             if col not in existing_cols:
-                conn.execute(f"ALTER TABLE market_quotes ADD COLUMN {col} REAL;")
+                conn.execute(f"ALTER TABLE market_quotes ADD COLUMN {col} {col_type};")
 
     def upsert_quotes(self, quotes: list[MarketQuote], source_label: str = "live") -> int:
         """Store latest quote snapshots and append to short rolling history."""
@@ -110,16 +118,17 @@ class MarketCache:
                 conn.execute(
                     """
                     INSERT INTO market_quotes (
-                        symbol, asset_kind, name, exchange, price, change_pct,
+                        symbol, asset_kind, name, exchange, currency, price, change_pct,
                         premarket_change_pct, volume, avg_volume, dollar_volume,
                         avg_dollar_volume, rvol, beta, volatility_d,
                         perf_1d, perf_1w, perf_1m,
                         rsi_1h, rsi_4h, rsi_1d, rsi_1w, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(symbol) DO UPDATE SET
                         asset_kind = excluded.asset_kind,
                         name = excluded.name,
                         exchange = excluded.exchange,
+                        currency = excluded.currency,
                         price = excluded.price,
                         change_pct = excluded.change_pct,
                         premarket_change_pct = excluded.premarket_change_pct,
@@ -144,6 +153,7 @@ class MarketCache:
                         q.asset_kind,
                         q.name,
                         q.exchange,
+                        q.currency,
                         q.price,
                         q.change_pct,
                         q.premarket_change_pct,
@@ -215,6 +225,7 @@ class MarketCache:
                 asset_kind=row["asset_kind"],
                 name=row["name"],
                 exchange=row["exchange"],
+                currency=row["currency"],
                 price=row["price"],
                 change_pct=row["change_pct"],
                 premarket_change_pct=row["premarket_change_pct"],

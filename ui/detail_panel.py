@@ -19,21 +19,48 @@ def _fmt_pct(val: Optional[float]) -> str:
     return f"{sign}{val:.2f}%"
 
 
-def _fmt_price(val: Optional[float]) -> str:
-    return f"${val:,.2f}" if val is not None else "N/D"
+_CURRENCY_PREFIX = {
+    "USD": "$",
+    "KRW": "₩",
+    "CNY": "¥",
+    "TWD": "NT$",
+    "HKD": "HK$",
+    "EUR": "€",
+    "JPY": "¥",
+}
 
 
-def _fmt_compact_money(val: Optional[float]) -> str:
+def _currency_prefix(currency: Optional[str]) -> str:
+    if not currency:
+        return "$"
+    code = currency.strip().upper()
+    return _CURRENCY_PREFIX.get(code, f"{code} ")
+
+
+def _fmt_price(val: Optional[float], currency: Optional[str] = None) -> str:
     if val is None:
         return "N/D"
+    prefix = _currency_prefix(currency)
+    code = (currency or "USD").strip().upper()
+    if code in ("KRW", "JPY") and abs(val) >= 100:
+        return f"{prefix}{val:,.0f}"
+    return f"{prefix}{val:,.2f}"
+
+
+def _fmt_compact_money(val: Optional[float], currency: Optional[str] = None) -> str:
+    if val is None:
+        return "N/D"
+    prefix = _currency_prefix(currency)
     abs_v = abs(val)
+    if abs_v >= 1_000_000_000_000:
+        return f"{prefix}{val / 1_000_000_000_000:.2f}T"
     if abs_v >= 1_000_000_000:
-        return f"${val / 1_000_000_000:.2f}B"
+        return f"{prefix}{val / 1_000_000_000:.2f}B"
     if abs_v >= 1_000_000:
-        return f"${val / 1_000_000:.2f}M"
+        return f"{prefix}{val / 1_000_000:.2f}M"
     if abs_v >= 1_000:
-        return f"${val / 1_000:.1f}K"
-    return f"${val:,.0f}"
+        return f"{prefix}{val / 1_000:.1f}K"
+    return f"{prefix}{val:,.0f}"
 
 
 def _fmt_compact_vol(val: Optional[float]) -> str:
@@ -98,13 +125,13 @@ def _etf_badge_html(etf: EnrichedETF) -> str:
         f"</div>"
         f'<div style="display:flex;justify-content:space-between;align-items:baseline;margin-top:10px;gap:12px;flex-wrap:wrap;">'
         f"<div>"
-        f'<span style="font-size:18px;font-weight:700;color:#F8FAFC;">{_fmt_price(q.price if q else None)}</span>'
+        f'<span style="font-size:18px;font-weight:700;color:#F8FAFC;">{_fmt_price(q.price if q else None, q.currency if q else None)}</span>'
         f'<span style="font-size:14px;font-weight:700;color:{chg_color};margin-left:8px;">{chg_str}</span>'
         f"</div>"
         f'<div style="font-size:12px;color:#94A3B8;">'
         f'Vol Prom: <strong style="color:#E2E8F0;">{_fmt_compact_vol(q.avg_volume if q else None)}</strong>'
         f"&nbsp;|&nbsp;"
-        f'Dollar Vol: <strong style="color:#E2E8F0;">{_fmt_compact_money(q.effective_dollar_volume if q else None)}</strong>'
+        f'Vol. Mon.: <strong style="color:#E2E8F0;">{_fmt_compact_money(q.effective_dollar_volume if q else None, q.currency if q else None)}</strong>'
         f"&nbsp;|&nbsp;"
         f'RVOL: <strong style="color:#E2E8F0;">{rvol_str}</strong>'
         f"</div>"
@@ -300,11 +327,16 @@ def render_detail_panel(stock_result: ScreenerStockResult, rsi_timeframe: str = 
     )
 
     # Underlying stock quick stats
+    stock_ccy = q.currency if q else None
     m1, m2, m3, m4, m5, m6 = st.columns(6)
-    m1.metric("Precio", _fmt_price(q.price if q else None), _fmt_pct(q.change_pct if q else None))
+    m1.metric(
+        f"Precio ({stock_ccy})" if stock_ccy else "Precio",
+        _fmt_price(q.price if q else None, stock_ccy),
+        _fmt_pct(q.change_pct if q else None),
+    )
     m2.metric("Pre-Market", _fmt_pct(q.premarket_change_pct if q else None))
     m3.metric("RVOL", f"{q.rvol:.2f}x" if (q and q.rvol is not None) else "N/D")
-    m4.metric("Dollar Vol.", _fmt_compact_money(q.effective_dollar_volume if q else None))
+    m4.metric("Vol. Monetario", _fmt_compact_money(q.effective_dollar_volume if q else None, stock_ccy))
     m5.metric("Rend. 1W / 1M", _fmt_pct(q.perf_1w if q else None), f"1M: {_fmt_pct(q.perf_1m if q else None)}", delta_color="off")
     m6.metric(
         "Beta / Volat. D",
@@ -382,13 +414,14 @@ def render_detail_panel(stock_result: ScreenerStockResult, rsi_timeframe: str = 
         width="stretch",
         hide_index=True,
         column_config={
-            "Precio ($)": st.column_config.NumberColumn(format="$%.2f"),
+            "Precio": st.column_config.NumberColumn("Precio", format="%,.2f"),
+            "Moneda": st.column_config.TextColumn("Moneda", width="small"),
             "Cambio 1D (%)": st.column_config.NumberColumn(format="%+.2f%%"),
             "Pre-Market (%)": st.column_config.NumberColumn(format="%+.2f%%"),
             "RVOL": st.column_config.NumberColumn(format="%.2fx"),
             rsi_col: st.column_config.NumberColumn(rsi_col, format="%.1f", width="small"),
             "Vol. Promedio": st.column_config.NumberColumn(format="%,.0f"),
-            "Dollar Vol ($)": st.column_config.NumberColumn(format="$%,.0f"),
+            "Vol. Monetario": st.column_config.NumberColumn("Vol. Monetario", format="%,.0f"),
             "1W (%)": st.column_config.NumberColumn(format="%+.2f%%"),
             "1M (%)": st.column_config.NumberColumn(format="%+.2f%%"),
         },

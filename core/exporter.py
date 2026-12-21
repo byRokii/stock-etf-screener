@@ -48,6 +48,7 @@ def export_to_csv(results: list[ScreenerStockResult], include_earnings: bool = F
         "sub_segment",
         "tradable_on",
         "price",
+        "currency",
         "change_pct",
         "premarket_change_pct",
         "rvol",
@@ -86,6 +87,7 @@ def export_to_csv(results: list[ScreenerStockResult], include_earnings: bool = F
             "sub_segment": item.entry.sub_segment or "",
             "tradable_on": "|".join(item.entry.tradable_on),
             "price": round(q.price, 4) if (q and q.price is not None) else "",
+            "currency": q.currency if (q and q.currency) else "",
             "change_pct": round(q.change_pct, 2) if (q and q.change_pct is not None) else "",
             "premarket_change_pct": (
                 round(q.premarket_change_pct, 2) if (q and q.premarket_change_pct is not None) else ""

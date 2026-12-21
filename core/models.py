@@ -169,6 +169,7 @@ class MarketQuote(BaseModel):
     asset_kind: Literal["stock", "etf"] = "stock"
     name: Optional[str] = None
     exchange: Optional[str] = None
+    currency: Optional[str] = None
     price: Optional[float] = None
     change_pct: Optional[float] = None
     premarket_change_pct: Optional[float] = None

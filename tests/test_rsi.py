@@ -193,11 +193,12 @@ def test_rsi_summary_matrix_and_exports() -> None:
     assert "RSI (1W)" in df.columns
 
     matrix = rsi_matrix_to_dataframe(results)
-    assert list(matrix.columns[:10]) == [
+    assert list(matrix.columns[:11]) == [
         "Ticker",
         "Empresa",
         "Sector",
-        "Precio ($)",
+        "Precio",
+        "Moneda",
         "Cambio 1D (%)",
         "RSI 1H",
         "RSI 4H",
@@ -216,3 +217,60 @@ def test_rsi_summary_matrix_and_exports() -> None:
 
     md_out = export_to_markdown(results, rsi_timeframe="4H")
     assert "| RSI 4H |" in md_out
+
+
+def test_multi_market_fetcher_and_hkex_alias() -> None:
+    """TradingViewFetcher queries regional markets for missing symbols and maps HKEX 7747 -> 07747."""
+    from unittest.mock import MagicMock
+
+    from core.fetcher import TV_COLUMNS, TradingViewFetcher
+
+    def _row(name: str, exch: str, ccy: str, kind: str, price: float) -> dict:
+        values = [None] * len(TV_COLUMNS)
+        idx = {col: i for i, col in enumerate(TV_COLUMNS)}
+        values[idx["name"]] = name
+        values[idx["description"]] = f"Desc {name}"
+        values[idx["exchange"]] = exch
+        values[idx["currency"]] = ccy
+        values[idx["type"]] = kind
+        values[idx["close"]] = price
+        values[idx["change"]] = 2.5
+        values[idx["RSI"]] = 50.0
+        return {"s": f"{exch}:{name}", "d": values}
+
+    session = MagicMock()
+
+    def _fake_post(url: str, json: dict, timeout: float):
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        if "/america/scan" in url:
+            resp.json.return_value = {"data": [_row("NVDA", "NASDAQ", "USD", "stock", 141.0)]}
+        elif "/korea/scan" in url:
+            resp.json.return_value = {"data": [_row("005930", "KRX", "KRW", "stock", 185600.0)]}
+        elif "/china/scan" in url:
+            resp.json.return_value = {"data": [_row("688825", "SSE", "CNY", "stock", 40.5)]}
+        elif "/hongkong/scan" in url:
+            # Verify leading-zero-stripped alias '7747' was sent in the HKEX query
+            sent = json["filter"][0]["right"]
+            assert "7747" in sent
+            resp.json.return_value = {"data": [_row("7747", "HKEX", "HKD", "fund", 31.0)]}
+        else:
+            resp.json.return_value = {"data": []}
+        return resp
+
+    session.post.side_effect = _fake_post
+    fetcher = TradingViewFetcher(session=session)
+    quotes, missing = fetcher.fetch_batch(
+        stock_symbols=["NVDA", "005930", "688825"],
+        etf_symbols=["07747"],
+    )
+    assert missing == []
+    by_sym = {q.symbol: q for q in quotes}
+    assert by_sym["NVDA"].currency == "USD"
+    assert by_sym["005930"].currency == "KRW"
+    assert by_sym["005930"].price == pytest.approx(185600.0)
+    assert by_sym["688825"].currency == "CNY"
+    assert by_sym["07747"].currency == "HKD"
+    assert by_sym["07747"].asset_kind == "etf"
+    assert by_sym["07747"].price == pytest.approx(31.0)
+

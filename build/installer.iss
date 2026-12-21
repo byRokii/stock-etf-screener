@@ -2,7 +2,7 @@
 ; Compila primero dist\StockETFScreener\ ejecutando build\build_windows.ps1
 
 #define MyAppName "Stock & ETF Screener"
-#define MyAppVersion "1.2.0"
+#define MyAppVersion "1.2.1"
 #define MyAppPublisher "Stock & ETF Screener"
 #define MyAppExeName "StockETFScreener.exe"
 
