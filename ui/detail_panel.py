@@ -73,39 +73,45 @@ def _etf_badge_html(etf: EnrichedETF) -> str:
         reason_text = " · ".join(etf.illiquidity_reasons)
         reason_html = f'<div style="color:#FBBF24;font-size:11px;margin-top:6px;">{reason_text}</div>'
 
-    return f"""
-    <div style="
-        background:#131926;
-        border:1px solid {'#1F2937' if etf.is_liquid else 'rgba(251,191,36,0.45)'};
-        border-radius:10px;
-        padding:12px 14px;
-        margin-bottom:8px;
-    ">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <span style="font-size:16px;font-weight:700;color:#F8FAFC;letter-spacing:0.3px;">{d.symbol}</span>
-          <span style="font-size:11px;font-weight:600;color:{type_color};border:1px solid {type_color};padding:1px 7px;border-radius:999px;">{d.type}</span>
-          <span style="font-size:11px;font-weight:700;color:{dir_color};background:{dir_bg};padding:2px 8px;border-radius:999px;">{d.direction} {d.leverage}</span>
-          {'<span style="font-size:11px;color:#94A3B8;background:#1E293B;padding:2px 7px;border-radius:999px;">Daily Reset</span>' if d.daily_reset else ''}
-        </div>
-        <div>{liq_html}</div>
-      </div>
-      <div style="display:flex;justify-content:space-between;align-items:baseline;margin-top:10px;gap:12px;flex-wrap:wrap;">
-        <div>
-          <span style="font-size:18px;font-weight:700;color:#F8FAFC;">{_fmt_price(q.price if q else None)}</span>
-          <span style="font-size:14px;font-weight:700;color:{chg_color};margin-left:8px;">{chg_str}</span>
-        </div>
-        <div style="font-size:12px;color:#94A3B8;">
-          Vol Prom: <strong style="color:#E2E8F0;">{_fmt_compact_vol(q.avg_volume if q else None)}</strong>
-          &nbsp;|&nbsp;
-          Dollar Vol: <strong style="color:#E2E8F0;">{_fmt_compact_money(q.effective_dollar_volume if q else None)}</strong>
-          &nbsp;|&nbsp;
-          RVOL: <strong style="color:#E2E8F0;">{f'{q.rvol:.2f}x' if (q and q.rvol is not None) else 'N/D'}</strong>
-        </div>
-      </div>
-      {reason_html}
-    </div>
-    """
+    daily_reset_badge = (
+        '<span style="font-size:11px;color:#94A3B8;background:#1E293B;padding:2px 7px;'
+        'border-radius:999px;">Daily Reset</span>'
+        if d.daily_reset
+        else ""
+    )
+    border_color = "#1F2937" if etf.is_liquid else "rgba(251,191,36,0.45)"
+    rvol_str = f"{q.rvol:.2f}x" if (q and q.rvol is not None) else "N/D"
+
+    return (
+        f'<div style="background:#131926;border:1px solid {border_color};'
+        f'border-radius:10px;padding:12px 14px;margin-bottom:8px;">'
+        f'<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">'
+        f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">'
+        f'<span style="font-size:16px;font-weight:700;color:#F8FAFC;letter-spacing:0.3px;">{d.symbol}</span>'
+        f'<span style="font-size:11px;font-weight:600;color:{type_color};border:1px solid {type_color};'
+        f'padding:1px 7px;border-radius:999px;">{d.type}</span>'
+        f'<span style="font-size:11px;font-weight:700;color:{dir_color};background:{dir_bg};'
+        f'padding:2px 8px;border-radius:999px;">{d.direction} {d.leverage}</span>'
+        f"{daily_reset_badge}"
+        f"</div>"
+        f"<div>{liq_html}</div>"
+        f"</div>"
+        f'<div style="display:flex;justify-content:space-between;align-items:baseline;margin-top:10px;gap:12px;flex-wrap:wrap;">'
+        f"<div>"
+        f'<span style="font-size:18px;font-weight:700;color:#F8FAFC;">{_fmt_price(q.price if q else None)}</span>'
+        f'<span style="font-size:14px;font-weight:700;color:{chg_color};margin-left:8px;">{chg_str}</span>'
+        f"</div>"
+        f'<div style="font-size:12px;color:#94A3B8;">'
+        f'Vol Prom: <strong style="color:#E2E8F0;">{_fmt_compact_vol(q.avg_volume if q else None)}</strong>'
+        f"&nbsp;|&nbsp;"
+        f'Dollar Vol: <strong style="color:#E2E8F0;">{_fmt_compact_money(q.effective_dollar_volume if q else None)}</strong>'
+        f"&nbsp;|&nbsp;"
+        f'RVOL: <strong style="color:#E2E8F0;">{rvol_str}</strong>'
+        f"</div>"
+        f"</div>"
+        f"{reason_html}"
+        f"</div>"
+    )
 
 
 def _render_volatility_decay_section(stock_result: ScreenerStockResult) -> None:
@@ -244,26 +250,22 @@ def render_detail_panel(stock_result: ScreenerStockResult) -> None:
     )
 
     st.markdown(
-        f"""
-        <div style="
-            background:linear-gradient(135deg, #131926 0%, #0F172A 100%);
-            border:1px solid #1E293B;
-            border-left:4px solid #00D4AA;
-            border-radius:10px;
-            padding:16px 18px;
-            margin-bottom:14px;
-        ">
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-            <div>
-              <span style="font-size:22px;font-weight:800;color:#F8FAFC;">{entry.ticker}</span>
-              <span style="font-size:15px;color:#94A3B8;margin-left:10px;">{entry.name}</span>
-              <span style="font-size:12px;color:#00D4AA;background:rgba(0,212,170,0.12);padding:2px 9px;border-radius:999px;margin-left:10px;">{entry.sector}</span>
-              {sub_segment_badge}
-            </div>
-            <div>{platforms_badges}</div>
-          </div>
-        </div>
-        """,
+        (
+            '<div style="background:linear-gradient(135deg, #131926 0%, #0F172A 100%);'
+            'border:1px solid #1E293B;border-left:4px solid #00D4AA;border-radius:10px;'
+            'padding:16px 18px;margin-bottom:14px;">'
+            '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">'
+            '<div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;">'
+            f'<span style="font-size:22px;font-weight:800;color:#F8FAFC;">{entry.ticker}</span>'
+            f'<span style="font-size:15px;color:#94A3B8;margin-left:4px;">{entry.name}</span>'
+            f'<span style="font-size:12px;color:#00D4AA;background:rgba(0,212,170,0.12);'
+            f'padding:2px 9px;border-radius:999px;margin-left:4px;">{entry.sector}</span>'
+            f"{sub_segment_badge}"
+            "</div>"
+            f"<div>{platforms_badges}</div>"
+            "</div>"
+            "</div>"
+        ),
         unsafe_allow_html=True,
     )
 

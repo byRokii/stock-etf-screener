@@ -31,8 +31,11 @@ st.set_page_config(
 
 _CUSTOM_CSS = """
 <style>
+  [data-testid="stAppDeployButton"] {
+    display: none;
+  }
   .block-container {
-    padding-top: 1.35rem;
+    padding-top: 3.4rem;
     padding-bottom: 2rem;
     max-width: 1520px;
   }
@@ -57,13 +60,14 @@ _CUSTOM_CSS = """
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 4px 10px;
+    padding: 6px 12px;
     border-radius: 999px;
     font-size: 12px;
     font-weight: 600;
     border: 1px solid #1E293B;
     background: #131926;
     color: #CBD5E1;
+    white-space: nowrap;
   }
   .status-dot-live {
     width: 8px;
@@ -71,6 +75,7 @@ _CUSTOM_CSS = """
     border-radius: 50%;
     background: #00D4AA;
     display: inline-block;
+    flex-shrink: 0;
   }
   .status-dot-cache {
     width: 8px;
@@ -78,6 +83,7 @@ _CUSTOM_CSS = """
     border-radius: 50%;
     background: #FBBF24;
     display: inline-block;
+    flex-shrink: 0;
   }
 </style>
 """
@@ -89,7 +95,15 @@ def _format_timestamp(iso_ts: str | None) -> str:
     try:
         dt = datetime.fromisoformat(iso_ts.replace("Z", "+00:00"))
         local_dt = dt.astimezone()
-        return local_dt.strftime("%Y-%m-%d %H:%M:%S %Z")
+        offset = local_dt.utcoffset()
+        if offset is not None:
+            total_mins = int(offset.total_seconds() // 60)
+            sign = "+" if total_mins >= 0 else "-"
+            hrs, mins = divmod(abs(total_mins), 60)
+            tz_label = f"UTC{sign}{hrs}" if mins == 0 else f"UTC{sign}{hrs}:{mins:02d}"
+        else:
+            tz_label = "UTC"
+        return f"{local_dt.strftime('%Y-%m-%d %H:%M')} ({tz_label})"
     except ValueError:
         return iso_ts
 
@@ -218,27 +232,29 @@ def main() -> None:
     filters = render_sidebar(catalog_entries=catalog_entries, settings=settings)
 
     # Top header bar with data freshness indicator & quick refresh
-    hdr_left, hdr_right = st.columns([3.2, 1.8])
-    with hdr_left:
-        st.markdown("## Stock & ETF Screener")
-    with hdr_right:
-        source_mode = st.session_state.get("last_refresh_source", "cache")
-        dot_cls = "status-dot-live" if source_mode == "live" else "status-dot-cache"
-        source_text = "En vivo" if source_mode == "live" else "Caché local"
-        ts_text = _format_timestamp(meta.get("last_market_refresh_at"))
+    source_mode = st.session_state.get("last_refresh_source", "cache")
+    dot_cls = "status-dot-live" if source_mode == "live" else "status-dot-cache"
+    source_text = "En vivo" if source_mode == "live" else "Caché local"
+    ts_text = _format_timestamp(meta.get("last_market_refresh_at"))
 
-        b1, b2 = st.columns([1.8, 1.0])
-        with b1:
-            st.markdown(
-                f'<div style="text-align:right;padding-top:6px;">'
-                f'<span class="status-pill"><span class="{dot_cls}"></span>{source_text} · {ts_text}</span>'
-                f"</div>",
-                unsafe_allow_html=True,
-            )
-        with b2:
-            if st.button("Actualizar", type="primary", width="stretch", key="btn_hdr_refresh"):
-                _refresh_market_data(include_finnhub=bool(settings.finnhub_api_key.strip()))
-                st.rerun()
+    hdr_left, hdr_status, hdr_btn = st.columns([2.5, 2.0, 0.85], vertical_alignment="center")
+    with hdr_left:
+        st.markdown(
+            '<h2 style="margin:0;padding:0;font-size:1.85rem;font-weight:800;color:#F8FAFC;">'
+            "Stock &amp; ETF Screener</h2>",
+            unsafe_allow_html=True,
+        )
+    with hdr_status:
+        st.markdown(
+            f'<div style="display:flex;justify-content:flex-end;align-items:center;">'
+            f'<span class="status-pill"><span class="{dot_cls}"></span>{source_text} · {ts_text}</span>'
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+    with hdr_btn:
+        if st.button("Actualizar", type="primary", width="stretch", key="btn_hdr_refresh"):
+            _refresh_market_data(include_finnhub=bool(settings.finnhub_api_key.strip()))
+            st.rerun()
 
     if st.session_state.get("last_refresh_errors"):
         st.warning("Aviso de última actualización: " + " | ".join(st.session_state["last_refresh_errors"]))
