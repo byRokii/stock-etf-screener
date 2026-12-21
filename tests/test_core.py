@@ -640,3 +640,75 @@ def test_yahoo_live_price_overlay_and_fast_refresh(tmp_path: Path) -> None:
     assert cache.get_all_quotes()["NVDA"].price == 145.25
     assert cache.get_metadata()["last_data_source"] == "live_rt"
 
+
+def test_fetchers_retry_silently_on_connection_reset() -> None:
+    """Verify TradingViewFetcher and YahooLivePriceFetcher close stale sockets and retry on WinError 10054."""
+    from core.fetcher import TV_COLUMNS, TradingViewFetcher, YahooLivePriceFetcher
+
+    # 1. TradingViewFetcher recovers transparently from ConnectionError on first attempt
+    ok_tv_resp = MagicMock()
+    ok_tv_resp.status_code = 200
+    ok_tv_resp.raise_for_status.return_value = None
+    row_values = [None] * len(TV_COLUMNS)
+    row_values[TV_COLUMNS.index("name")] = "NVDA"
+    row_values[TV_COLUMNS.index("exchange")] = "NASDAQ"
+    row_values[TV_COLUMNS.index("currency")] = "USD"
+    row_values[TV_COLUMNS.index("close")] = 142.50
+    row_values[TV_COLUMNS.index("change")] = 1.25
+    ok_tv_resp.json.return_value = {"data": [{"s": "NASDAQ:NVDA", "d": row_values}]}
+
+    tv_session = MagicMock()
+    tv_session.post.side_effect = [
+        requests.ConnectionError(ConnectionResetError(10054, "Connection reset by peer")),
+        ok_tv_resp,
+    ]
+    tv = TradingViewFetcher(
+        markets=("america",),
+        session=tv_session,
+        max_retries=2,
+        retry_backoff=0.0,
+    )
+    quotes, missing = tv.fetch_batch(["NVDA"], [])
+    assert missing == []
+    assert len(quotes) == 1
+    assert quotes[0].price == 142.50
+    assert tv_session.post.call_count == 2
+    assert tv_session.close.call_count == 1
+
+    # 2. YahooLivePriceFetcher recovers transparently from transient 503 + ConnectionError
+    ok_yf_resp = MagicMock()
+    ok_yf_resp.status_code = 200
+    ok_yf_resp.raise_for_status.return_value = None
+    ok_yf_resp.json.return_value = {
+        "spark": {
+            "result": [
+                {
+                    "response": [
+                        {
+                            "meta": {
+                                "symbol": "NVDA",
+                                "regularMarketPrice": 143.10,
+                                "regularMarketChangePercent": 1.65,
+                                "regularMarketVolume": 55_000_000,
+                            }
+                        }
+                    ]
+                }
+            ]
+        }
+    }
+    bad_503 = MagicMock()
+    bad_503.status_code = 503
+
+    yf_session = MagicMock()
+    yf_session.get.side_effect = [
+        requests.ConnectionError(ConnectionResetError(10054, "Connection reset by peer")),
+        bad_503,
+        ok_yf_resp,
+    ]
+    yf = YahooLivePriceFetcher(session=yf_session, max_retries=2, retry_backoff=0.0)
+    live = yf.fetch_live_prices({"NVDA": "NASDAQ"})
+    assert live["NVDA"]["price"] == 143.10
+    assert yf_session.get.call_count == 3
+    assert yf_session.close.call_count == 2
+

@@ -95,6 +95,53 @@ def _epoch_to_iso_date(value: object) -> Optional[str]:
         return None
 
 
+def _request_with_retry(
+    session: requests.Session,
+    method: str,
+    url: str,
+    *,
+    max_retries: int = 2,
+    backoff_seconds: float = 0.4,
+    **kwargs: object,
+) -> requests.Response:
+    """Execute an HTTP request, dropping stale keep-alive sockets and retrying on transient drops.
+
+    Prevents Windows WinError 10054 / RemoteDisconnected errors when remote hosts close
+    idle pooled sockets between periodic refreshes.
+    """
+    last_exc: Optional[requests.RequestException] = None
+    for attempt in range(max_retries + 1):
+        try:
+            fn = session.post if method.upper() == "POST" else session.get
+            resp = fn(url, **kwargs)
+            if resp.status_code in (502, 503, 504) and attempt < max_retries:
+                try:
+                    session.close()
+                except Exception:
+                    pass
+                if backoff_seconds > 0:
+                    time.sleep(backoff_seconds * (attempt + 1))
+                continue
+            return resp
+        except (
+            requests.ConnectionError,
+            requests.Timeout,
+            requests.exceptions.ChunkedEncodingError,
+        ) as exc:
+            last_exc = exc
+            try:
+                session.close()
+            except Exception:
+                pass
+            if attempt >= max_retries:
+                raise
+            if backoff_seconds > 0:
+                time.sleep(backoff_seconds * (attempt + 1))
+
+    assert last_exc is not None
+    raise last_exc
+
+
 @dataclass
 class RefreshReport:
     """Summary returned after a market data refresh."""
@@ -118,10 +165,14 @@ class TradingViewFetcher:
         markets: tuple[str, ...] = DEFAULT_TV_MARKETS,
         timeout: float = 15.0,
         session: Optional[requests.Session] = None,
+        max_retries: int = 2,
+        retry_backoff: float = 0.4,
     ) -> None:
         self.endpoint = endpoint
         self.markets = markets
         self.timeout = timeout
+        self.max_retries = max_retries
+        self.retry_backoff = retry_backoff
         self.session = session or requests.Session()
         self.session.headers.update(
             {
@@ -178,7 +229,15 @@ class TradingViewFetcher:
                 "columns": TV_COLUMNS,
                 "range": [0, max(len(batch) * 4, 200)],
             }
-            response = self.session.post(url, json=payload, timeout=self.timeout)
+            response = _request_with_retry(
+                self.session,
+                "POST",
+                url,
+                max_retries=self.max_retries,
+                backoff_seconds=self.retry_backoff,
+                json=payload,
+                timeout=self.timeout,
+            )
             response.raise_for_status()
             body = response.json()
 
@@ -489,9 +548,13 @@ class YahooLivePriceFetcher:
         endpoint: str = YAHOO_SPARK_URL,
         timeout: float = 8.0,
         session: Optional[requests.Session] = None,
+        max_retries: int = 2,
+        retry_backoff: float = 0.3,
     ) -> None:
         self.endpoint = endpoint
         self.timeout = timeout
+        self.max_retries = max_retries
+        self.retry_backoff = retry_backoff
         self.session = session or requests.Session()
         self.session.headers.update(
             {
@@ -539,8 +602,12 @@ class YahooLivePriceFetcher:
 
         for start in range(0, len(yf_symbols), chunk_size):
             batch = yf_symbols[start : start + chunk_size]
-            resp = self.session.get(
+            resp = _request_with_retry(
+                self.session,
+                "GET",
                 self.endpoint,
+                max_retries=self.max_retries,
+                backoff_seconds=self.retry_backoff,
                 params={
                     "symbols": ",".join(batch),
                     "range": "1d",
