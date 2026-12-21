@@ -1,0 +1,143 @@
+[
+  {
+    "ticker": "NVDA",
+    "name": "NVIDIA Corp",
+    "sector": "Semiconductors",
+    "sub_segment": "AI GPUs / Data Center / Networking",
+    "tradable_on": ["NASDAQ", "Bitunix"],
+    "etfs": [
+      { "symbol": "NVDL", "type": "Single-Stock", "leverage": "2x", "direction": "Long", "daily_reset": true },
+      { "symbol": "NVD",  "type": "Single-Stock", "leverage": "2x", "direction": "Short", "daily_reset": true },
+      { "symbol": "SOXL", "type": "Sector",       "leverage": "3x", "direction": "Long", "daily_reset": true },
+      { "symbol": "SOXS", "type": "Sector",       "leverage": "3x", "direction": "Short", "daily_reset": true }
+    ]
+  },
+  {
+    "ticker": "TSLA",
+    "name": "Tesla Inc",
+    "sector": "Automotive & EV",
+    "sub_segment": "EVs / Autonomy / Energy Storage",
+    "tradable_on": ["NASDAQ", "Bitunix"],
+    "etfs": [
+      { "symbol": "TSLL", "type": "Single-Stock", "leverage": "2x", "direction": "Long", "daily_reset": true },
+      { "symbol": "TSLQ", "type": "Single-Stock", "leverage": "2x", "direction": "Short", "daily_reset": true },
+      { "symbol": "QQQ",  "type": "Index",        "leverage": "1x", "direction": "Long", "daily_reset": false }
+    ]
+  },
+  {
+    "ticker": "AMD",
+    "name": "Advanced Micro Devices",
+    "sector": "Semiconductors",
+    "sub_segment": "CPUs / AI Accelerators / Data Center",
+    "tradable_on": ["NASDAQ", "Bitunix"],
+    "etfs": [
+      { "symbol": "AMDL", "type": "Single-Stock", "leverage": "2x", "direction": "Long", "daily_reset": true },
+      { "symbol": "AMDD", "type": "Single-Stock", "leverage": "2x", "direction": "Short", "daily_reset": true },
+      { "symbol": "SOXL", "type": "Sector",       "leverage": "3x", "direction": "Long", "daily_reset": true }
+    ]
+  },
+  {
+    "ticker": "MU",
+    "name": "Micron Technology",
+    "sector": "Semiconductors",
+    "sub_segment": "HBM Memory / DRAM / NAND",
+    "tradable_on": ["NASDAQ", "Bitunix"],
+    "etfs": [
+      { "symbol": "MUU",  "type": "Single-Stock", "leverage": "2x", "direction": "Long", "daily_reset": true },
+      { "symbol": "SOXL", "type": "Sector",       "leverage": "3x", "direction": "Long", "daily_reset": true }
+    ]
+  },
+  {
+    "ticker": "MSTR",
+    "name": "Strategy (MicroStrategy)",
+    "sector": "Crypto Proxy & Software",
+    "sub_segment": "Bitcoin Treasury / Enterprise BI",
+    "tradable_on": ["NASDAQ", "Bitunix"],
+    "etfs": [
+      { "symbol": "MSTU", "type": "Single-Stock", "leverage": "2x", "direction": "Long", "daily_reset": true },
+      { "symbol": "MSTZ", "type": "Single-Stock", "leverage": "2x", "direction": "Short", "daily_reset": true }
+    ]
+  },
+  {
+    "ticker": "COIN",
+    "name": "Coinbase Global",
+    "sector": "Crypto & Fintech",
+    "sub_segment": "Crypto Exchange / Custody / Stablecoins",
+    "tradable_on": ["NASDAQ", "Bitunix"],
+    "etfs": [
+      { "symbol": "CONL", "type": "Single-Stock", "leverage": "2x", "direction": "Long", "daily_reset": true },
+      { "symbol": "CONI", "type": "Single-Stock", "leverage": "2x", "direction": "Short", "daily_reset": true }
+    ]
+  },
+  {
+    "ticker": "AAPL",
+    "name": "Apple Inc",
+    "sector": "Big Tech",
+    "sub_segment": "Consumer Devices / Services / Edge AI",
+    "tradable_on": ["NASDAQ", "Bitunix"],
+    "etfs": [
+      { "symbol": "AAPU", "type": "Single-Stock", "leverage": "2x", "direction": "Long", "daily_reset": true },
+      { "symbol": "AAPD", "type": "Single-Stock", "leverage": "1x", "direction": "Short", "daily_reset": true },
+      { "symbol": "QQQ",  "type": "Index",        "leverage": "1x", "direction": "Long", "daily_reset": false }
+    ]
+  },
+  {
+    "ticker": "MSFT",
+    "name": "Microsoft Corp",
+    "sector": "Big Tech",
+    "sub_segment": "Cloud / Enterprise Software / AI",
+    "tradable_on": ["NASDAQ", "Bitunix"],
+    "etfs": [
+      { "symbol": "MSFU", "type": "Single-Stock", "leverage": "2x", "direction": "Long", "daily_reset": true },
+      { "symbol": "MSFD", "type": "Single-Stock", "leverage": "1x", "direction": "Short", "daily_reset": true },
+      { "symbol": "QQQ",  "type": "Index",        "leverage": "1x", "direction": "Long", "daily_reset": false }
+    ]
+  },
+  {
+    "ticker": "META",
+    "name": "Meta Platforms",
+    "sector": "Big Tech",
+    "sub_segment": "Social Media / Digital Ads / AI",
+    "tradable_on": ["NASDAQ", "Bitunix"],
+    "etfs": [
+      { "symbol": "METU", "type": "Single-Stock", "leverage": "2x", "direction": "Long", "daily_reset": true },
+      { "symbol": "METD", "type": "Single-Stock", "leverage": "1x", "direction": "Short", "daily_reset": true },
+      { "symbol": "QQQ",  "type": "Index",        "leverage": "1x", "direction": "Long", "daily_reset": false }
+    ]
+  },
+  {
+    "ticker": "AMZN",
+    "name": "Amazon.com Inc",
+    "sector": "Big Tech",
+    "sub_segment": "E-Commerce / Cloud / Digital Ads",
+    "tradable_on": ["NASDAQ", "Bitunix"],
+    "etfs": [
+      { "symbol": "AMZU", "type": "Single-Stock", "leverage": "2x", "direction": "Long", "daily_reset": true },
+      { "symbol": "AMZD", "type": "Single-Stock", "leverage": "1x", "direction": "Short", "daily_reset": true },
+      { "symbol": "QQQ",  "type": "Index",        "leverage": "1x", "direction": "Long", "daily_reset": false }
+    ]
+  },
+  {
+    "ticker": "GOOGL",
+    "name": "Alphabet Inc",
+    "sector": "Big Tech",
+    "sub_segment": "Search / Cloud / AI",
+    "tradable_on": ["NASDAQ", "Bitunix"],
+    "etfs": [
+      { "symbol": "GGLL", "type": "Single-Stock", "leverage": "2x", "direction": "Long", "daily_reset": true },
+      { "symbol": "GGLS", "type": "Single-Stock", "leverage": "1x", "direction": "Short", "daily_reset": true },
+      { "symbol": "QQQ",  "type": "Index",        "leverage": "1x", "direction": "Long", "daily_reset": false }
+    ]
+  },
+  {
+    "ticker": "PLTR",
+    "name": "Palantir Technologies",
+    "sector": "AI & Software",
+    "sub_segment": "Defense AI / Enterprise Data / Analytics",
+    "tradable_on": ["NASDAQ", "Bitunix"],
+    "etfs": [
+      { "symbol": "PTIR", "type": "Single-Stock", "leverage": "2x", "direction": "Long", "daily_reset": true },
+      { "symbol": "PLTD", "type": "Single-Stock", "leverage": "1x", "direction": "Short", "daily_reset": true }
+    ]
+  }
+]

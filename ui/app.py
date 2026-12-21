@@ -1,0 +1,409 @@
+"""Main Streamlit entrypoint for Stock & ETF Screener (dark-mode desktop dashboard)."""
+
+from __future__ import annotations
+
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+# Ensure project root is importable when run directly via `streamlit run ui/app.py`
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+import streamlit as st
+
+from core.cache import MarketCache
+from core.catalog import CatalogManager, SettingsManager
+from core.exporter import export_to_csv, export_to_markdown
+from core.fetcher import MarketDataService
+from core.screener import compute_kpis, results_to_dataframe, screen_stocks
+from ui.detail_panel import render_detail_panel
+from ui.settings_view import render_settings_view
+from ui.sidebar import render_sidebar
+
+st.set_page_config(
+    page_title="Stock & ETF Screener",
+    page_icon="📊",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+_CUSTOM_CSS = """
+<style>
+  .block-container {
+    padding-top: 1.35rem;
+    padding-bottom: 2rem;
+    max-width: 1520px;
+  }
+  [data-testid="stMetric"] {
+    background-color: #131926;
+    border: 1px solid #1E293B;
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+  [data-testid="stMetricLabel"] {
+    color: #94A3B8;
+    font-size: 0.78rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+  [data-testid="stMetricValue"] {
+    color: #F8FAFC;
+    font-size: 1.4rem;
+    font-weight: 700;
+  }
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    border: 1px solid #1E293B;
+    background: #131926;
+    color: #CBD5E1;
+  }
+  .status-dot-live {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #00D4AA;
+    display: inline-block;
+  }
+  .status-dot-cache {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #FBBF24;
+    display: inline-block;
+  }
+</style>
+"""
+
+
+def _format_timestamp(iso_ts: str | None) -> str:
+    if not iso_ts:
+        return "Sin actualizar"
+    try:
+        dt = datetime.fromisoformat(iso_ts.replace("Z", "+00:00"))
+        local_dt = dt.astimezone()
+        return local_dt.strftime("%Y-%m-%d %H:%M:%S %Z")
+    except ValueError:
+        return iso_ts
+
+
+def _minutes_since(iso_ts: str | None) -> float | None:
+    if not iso_ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(iso_ts.replace("Z", "+00:00"))
+        delta = datetime.now(timezone.utc) - dt.astimezone(timezone.utc)
+        return delta.total_seconds() / 60.0
+    except ValueError:
+        return None
+
+
+def _get_services() -> tuple[SettingsManager, CatalogManager, MarketCache, MarketDataService]:
+    if "svc_bundle" not in st.session_state:
+        settings_mgr = SettingsManager()
+        catalog_mgr = CatalogManager()
+        cache = MarketCache()
+        data_service = MarketDataService(cache=cache)
+        st.session_state["svc_bundle"] = (settings_mgr, catalog_mgr, cache, data_service)
+    return st.session_state["svc_bundle"]
+
+
+def _bootstrap_state() -> None:
+    """Initialize settings, catalog (with non-blocking remote sync), and local cache snapshot."""
+    settings_mgr, catalog_mgr, cache, data_service = _get_services()
+
+    if "user_settings" not in st.session_state:
+        st.session_state["user_settings"] = settings_mgr.load()
+    settings = st.session_state["user_settings"]
+
+    if "catalog_entries" not in st.session_state:
+        entries, sync_res = catalog_mgr.load_catalog(
+            remote_url=settings.remote_catalog_url,
+            attempt_remote_sync=bool(settings.remote_catalog_url.strip()),
+            timeout=5.0,
+        )
+        st.session_state["catalog_entries"] = entries
+        st.session_state["catalog_sync_result"] = sync_res
+
+    # Load from SQLite cache; only hit TradingView automatically on cold empty cache
+    if "quotes_cache" not in st.session_state:
+        if not cache.has_cached_quotes():
+            with st.spinner("Cargando cotizaciones iniciales en lote desde TradingView..."):
+                report = data_service.refresh(
+                    catalog_entries=st.session_state["catalog_entries"],
+                    finnhub_api_key=settings.finnhub_api_key,
+                    include_finnhub=bool(settings.finnhub_api_key.strip()),
+                )
+                st.session_state["last_refresh_source"] = "live" if report.success else "cache"
+                st.session_state["last_refresh_errors"] = report.errors
+        else:
+            st.session_state["last_refresh_source"] = "cache"
+            st.session_state["last_refresh_errors"] = []
+
+        st.session_state["quotes_cache"] = cache.get_all_quotes()
+        st.session_state["earnings_cache"] = cache.get_all_earnings()
+        st.session_state["cache_metadata"] = cache.get_metadata()
+
+
+def _refresh_market_data(include_finnhub: bool = True) -> None:
+    _, _, cache, data_service = _get_services()
+    settings = st.session_state["user_settings"]
+    entries = st.session_state["catalog_entries"]
+
+    with st.spinner("Actualizando cotizaciones en lote..."):
+        report = data_service.refresh(
+            catalog_entries=entries,
+            finnhub_api_key=settings.finnhub_api_key,
+            include_finnhub=include_finnhub and bool(settings.finnhub_api_key.strip()),
+        )
+
+    st.session_state["quotes_cache"] = cache.get_all_quotes()
+    st.session_state["earnings_cache"] = cache.get_all_earnings()
+    st.session_state["cache_metadata"] = cache.get_metadata()
+    st.session_state["last_refresh_source"] = "live" if report.success else "cache"
+    st.session_state["last_refresh_errors"] = report.errors
+
+    if report.success:
+        msg = f"Actualizados {report.quotes_fetched} activos desde TradingView."
+        if report.finnhub_enriched > 0:
+            msg += f" Finnhub: {report.finnhub_enriched} acciones."
+        st.toast(msg)
+    elif report.errors:
+        st.error(" | ".join(report.errors))
+
+
+def _sync_remote_catalog(remote_url: str) -> None:
+    _, catalog_mgr, _, _ = _get_services()
+    with st.spinner("Sincronizando catálogo remoto..."):
+        entries, res = catalog_mgr.sync_remote_catalog(remote_url=remote_url, timeout=5.0)
+    st.session_state["catalog_entries"] = entries
+    st.session_state["catalog_sync_result"] = res
+    if res.remote_synced:
+        st.success(res.message)
+    else:
+        st.warning(res.message)
+
+
+def _check_auto_refresh() -> None:
+    settings = st.session_state["user_settings"]
+    interval = settings.auto_refresh_minutes
+    if interval <= 0:
+        return
+    meta = st.session_state.get("cache_metadata", {})
+    elapsed = _minutes_since(meta.get("last_market_refresh_at"))
+    if elapsed is not None and elapsed >= interval:
+        _refresh_market_data(include_finnhub=False)
+
+
+def main() -> None:
+    st.markdown(_CUSTOM_CSS, unsafe_allow_html=True)
+    _bootstrap_state()
+    _check_auto_refresh()
+
+    settings_mgr, catalog_mgr, _, _ = _get_services()
+    settings = st.session_state["user_settings"]
+    catalog_entries = st.session_state["catalog_entries"]
+    quotes = st.session_state["quotes_cache"]
+    earnings_map = st.session_state["earnings_cache"]
+    meta = st.session_state["cache_metadata"]
+
+    # Sidebar filters (always instant against local cache)
+    filters = render_sidebar(catalog_entries=catalog_entries, settings=settings)
+
+    # Top header bar with data freshness indicator & quick refresh
+    hdr_left, hdr_right = st.columns([3.2, 1.8])
+    with hdr_left:
+        st.markdown("## Stock & ETF Screener")
+    with hdr_right:
+        source_mode = st.session_state.get("last_refresh_source", "cache")
+        dot_cls = "status-dot-live" if source_mode == "live" else "status-dot-cache"
+        source_text = "En vivo" if source_mode == "live" else "Caché local"
+        ts_text = _format_timestamp(meta.get("last_market_refresh_at"))
+
+        b1, b2 = st.columns([1.8, 1.0])
+        with b1:
+            st.markdown(
+                f'<div style="text-align:right;padding-top:6px;">'
+                f'<span class="status-pill"><span class="{dot_cls}"></span>{source_text} · {ts_text}</span>'
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+        with b2:
+            if st.button("Actualizar", type="primary", width="stretch", key="btn_hdr_refresh"):
+                _refresh_market_data(include_finnhub=bool(settings.finnhub_api_key.strip()))
+                st.rerun()
+
+    if st.session_state.get("last_refresh_errors"):
+        st.warning("Aviso de última actualización: " + " | ".join(st.session_state["last_refresh_errors"]))
+
+    tab_screener, tab_settings = st.tabs(["Screener (Padre → Hijos)", "Configuración y Catálogo"])
+
+    with tab_screener:
+        results = screen_stocks(
+            catalog_entries=catalog_entries,
+            quotes=quotes,
+            earnings_map=earnings_map,
+            filters=filters,
+        )
+        kpis = compute_kpis(results)
+        has_finnhub_data = bool(earnings_map)
+
+        # KPI Cards Row
+        k1, k2, k3, k4, k5 = st.columns(5)
+        k1.metric(
+            "Acciones filtradas",
+            f"{kpis['filtered_stocks']}",
+            f"de {len(catalog_entries)} en catálogo",
+            delta_color="off",
+        )
+        k2.metric(
+            "ETFs vinculados activos",
+            f"{kpis['unique_etfs_count']}",
+            f"{kpis['liquid_etfs_count']} líquidos · {kpis['illiquid_etfs_count']} baja liq.",
+            delta_color="off",
+        )
+        if kpis["top_gainer"]:
+            tg_sym, tg_val = kpis["top_gainer"]
+            k3.metric("Mayor alza 1D", tg_sym, f"{tg_val:+.2f}%")
+        else:
+            k3.metric("Mayor alza 1D", "N/D")
+
+        if kpis["top_loser"]:
+            tl_sym, tl_val = kpis["top_loser"]
+            k4.metric("Mayor caída 1D", tl_sym, f"{tl_val:+.2f}%")
+        else:
+            k4.metric("Mayor caída 1D", "N/D")
+
+        k5.metric(
+            "Activos RVOL ≥ 1.5",
+            f"{kpis['high_rvol_total']}",
+            f"{kpis['high_rvol_stocks']} acc. · {kpis['high_rvol_etfs']} ETFs",
+            delta_color="off",
+        )
+
+        st.markdown("")
+
+        # Export toolbar
+        exp_left, exp_c1, exp_c2, exp_c3 = st.columns([2.6, 0.9, 1.0, 1.0])
+        with exp_left:
+            st.markdown("#### Acciones Subyacentes (Selecciona una fila para ver sus ETFs)")
+        with exp_c1:
+            csv_data = export_to_csv(results, include_earnings=has_finnhub_data)
+            st.download_button(
+                "Descargar CSV",
+                data=csv_data.encode("utf-8"),
+                file_name="stock_etf_screener.csv",
+                mime="text/csv",
+                width="stretch",
+                disabled=not results,
+            )
+        with exp_c2:
+            md_data = export_to_markdown(
+                results,
+                last_updated=meta.get("last_market_refresh_at"),
+                include_earnings=has_finnhub_data,
+            )
+            st.download_button(
+                "Descargar Markdown",
+                data=md_data.encode("utf-8"),
+                file_name="stock_etf_screener.md",
+                mime="text/markdown",
+                width="stretch",
+                disabled=not results,
+            )
+        with exp_c3:
+            with st.popover("Copiar Markdown", width="stretch"):
+                st.caption("Usa el ícono de copiar en la esquina superior derecha del bloque:")
+                st.code(md_data, language="markdown")
+
+        if not results:
+            st.info(
+                "Ninguna acción coincide con los filtros actuales. Ajusta los controles en el panel lateral."
+            )
+        else:
+            df = results_to_dataframe(results, include_earnings=has_finnhub_data)
+
+            col_config = {
+                "Ticker": st.column_config.TextColumn("Ticker", width="small"),
+                "Empresa": st.column_config.TextColumn("Empresa", width="medium"),
+                "Sector": st.column_config.TextColumn("Sector", width="medium"),
+                "Sub-segmento": st.column_config.TextColumn("Sub-segmento", width="medium"),
+                "Precio ($)": st.column_config.NumberColumn("Precio", format="$%.2f"),
+                "Cambio 1D (%)": st.column_config.NumberColumn("1D %", format="%+.2f%%"),
+                "Pre-Market (%)": st.column_config.NumberColumn("Pre-Mkt %", format="%+.2f%%"),
+                "RVOL": st.column_config.NumberColumn("RVOL", format="%.2fx"),
+                "Dollar Vol ($)": st.column_config.NumberColumn("Dollar Vol", format="$%,.0f"),
+                "1W (%)": st.column_config.NumberColumn("1W %", format="%+.2f%%"),
+                "1M (%)": st.column_config.NumberColumn("1M %", format="%+.2f%%"),
+                "ETFs": st.column_config.NumberColumn("ETFs", format="%d", width="small"),
+                "ETFs Líquidos": st.column_config.TextColumn("Líquidos", width="small"),
+                "Plataformas": st.column_config.TextColumn("Plataformas", width="medium"),
+            }
+            if has_finnhub_data:
+                col_config["Próximo Earnings"] = st.column_config.TextColumn("Earnings")
+                col_config["EPS Est."] = st.column_config.NumberColumn("EPS Est.", format="$%.2f")
+
+            event = st.dataframe(
+                df,
+                width="stretch",
+                hide_index=True,
+                on_select="rerun",
+                selection_mode="single-row",
+                column_config=col_config,
+                key="parent_stocks_table",
+            )
+
+            tickers_available = [r.entry.ticker for r in results]
+
+            selected_rows = []
+            if event is not None and hasattr(event, "selection"):
+                selected_rows = event.selection.get("rows", [])  # type: ignore[union-attr]
+
+            clicked_ticker = None
+            if selected_rows:
+                row_idx = selected_rows[0]
+                if 0 <= row_idx < len(results):
+                    clicked_ticker = results[row_idx].entry.ticker
+
+            if clicked_ticker and clicked_ticker != st.session_state.get("last_table_clicked_ticker"):
+                st.session_state["last_table_clicked_ticker"] = clicked_ticker
+                st.session_state["selected_stock_ticker"] = clicked_ticker
+                st.session_state["quick_stock_selector"] = clicked_ticker
+
+            if st.session_state.get("quick_stock_selector") not in tickers_available:
+                st.session_state["quick_stock_selector"] = tickers_available[0]
+                st.session_state["selected_stock_ticker"] = tickers_available[0]
+
+            # Quick selector synced with table for fast keyboard/click navigation
+            sel_col, _ = st.columns([1.6, 3.4])
+            with sel_col:
+                selected_ticker = st.selectbox(
+                    "Acción seleccionada para detalle de ETFs",
+                    options=tickers_available,
+                    key="quick_stock_selector",
+                )
+                st.session_state["selected_stock_ticker"] = selected_ticker
+
+            selected_result = next(r for r in results if r.entry.ticker == selected_ticker)
+            st.divider()
+            render_detail_panel(selected_result)
+
+    with tab_settings:
+        render_settings_view(
+            settings_manager=settings_mgr,
+            catalog_manager=catalog_mgr,
+            settings=settings,
+            on_refresh_market=_refresh_market_data,
+            on_sync_catalog=_sync_remote_catalog,
+        )
+
+
+if __name__ == "__main__":
+    main()

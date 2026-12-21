@@ -1,0 +1,348 @@
+"""Linked ETFs detail panel and Volatility Decay comparison for a selected underlying stock."""
+
+from __future__ import annotations
+
+from typing import Optional
+
+import altair as alt
+import pandas as pd
+import streamlit as st
+
+from core.models import EnrichedETF, ScreenerStockResult
+from core.screener import etfs_to_dataframe
+
+
+def _fmt_pct(val: Optional[float]) -> str:
+    if val is None:
+        return "N/D"
+    sign = "+" if val > 0 else ""
+    return f"{sign}{val:.2f}%"
+
+
+def _fmt_price(val: Optional[float]) -> str:
+    return f"${val:,.2f}" if val is not None else "N/D"
+
+
+def _fmt_compact_money(val: Optional[float]) -> str:
+    if val is None:
+        return "N/D"
+    abs_v = abs(val)
+    if abs_v >= 1_000_000_000:
+        return f"${val / 1_000_000_000:.2f}B"
+    if abs_v >= 1_000_000:
+        return f"${val / 1_000_000:.2f}M"
+    if abs_v >= 1_000:
+        return f"${val / 1_000:.1f}K"
+    return f"${val:,.0f}"
+
+
+def _fmt_compact_vol(val: Optional[float]) -> str:
+    if val is None:
+        return "N/D"
+    abs_v = abs(val)
+    if abs_v >= 1_000_000:
+        return f"{val / 1_000_000:.2f}M"
+    if abs_v >= 1_000:
+        return f"{val / 1_000:.1f}K"
+    return f"{val:,.0f}"
+
+
+def _etf_badge_html(etf: EnrichedETF) -> str:
+    d = etf.definition
+    q = etf.quote
+    dir_color = "#00D4AA" if d.direction == "Long" else "#FF5C77"
+    dir_bg = "rgba(0, 212, 170, 0.14)" if d.direction == "Long" else "rgba(255, 92, 119, 0.16)"
+    type_color = {
+        "Single-Stock": "#60A5FA",
+        "Sector": "#C084FC",
+        "Index": "#94A3B8",
+    }.get(d.type, "#94A3B8")
+
+    chg = q.change_pct if q else None
+    chg_color = "#00E676" if (chg is not None and chg >= 0) else "#FF5252"
+    chg_str = _fmt_pct(chg)
+
+    liq_html = (
+        '<span style="color:#00D4AA;font-size:11px;font-weight:600;">● Liquidez OK</span>'
+        if etf.is_liquid
+        else f'<span style="color:#FBBF24;background:rgba(251,191,36,0.14);padding:2px 7px;border-radius:999px;font-size:11px;font-weight:600;">⚠ Baja liquidez</span>'
+    )
+
+    reason_html = ""
+    if not etf.is_liquid and etf.illiquidity_reasons:
+        reason_text = " · ".join(etf.illiquidity_reasons)
+        reason_html = f'<div style="color:#FBBF24;font-size:11px;margin-top:6px;">{reason_text}</div>'
+
+    return f"""
+    <div style="
+        background:#131926;
+        border:1px solid {'#1F2937' if etf.is_liquid else 'rgba(251,191,36,0.45)'};
+        border-radius:10px;
+        padding:12px 14px;
+        margin-bottom:8px;
+    ">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span style="font-size:16px;font-weight:700;color:#F8FAFC;letter-spacing:0.3px;">{d.symbol}</span>
+          <span style="font-size:11px;font-weight:600;color:{type_color};border:1px solid {type_color};padding:1px 7px;border-radius:999px;">{d.type}</span>
+          <span style="font-size:11px;font-weight:700;color:{dir_color};background:{dir_bg};padding:2px 8px;border-radius:999px;">{d.direction} {d.leverage}</span>
+          {'<span style="font-size:11px;color:#94A3B8;background:#1E293B;padding:2px 7px;border-radius:999px;">Daily Reset</span>' if d.daily_reset else ''}
+        </div>
+        <div>{liq_html}</div>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:baseline;margin-top:10px;gap:12px;flex-wrap:wrap;">
+        <div>
+          <span style="font-size:18px;font-weight:700;color:#F8FAFC;">{_fmt_price(q.price if q else None)}</span>
+          <span style="font-size:14px;font-weight:700;color:{chg_color};margin-left:8px;">{chg_str}</span>
+        </div>
+        <div style="font-size:12px;color:#94A3B8;">
+          Vol Prom: <strong style="color:#E2E8F0;">{_fmt_compact_vol(q.avg_volume if q else None)}</strong>
+          &nbsp;|&nbsp;
+          Dollar Vol: <strong style="color:#E2E8F0;">{_fmt_compact_money(q.effective_dollar_volume if q else None)}</strong>
+          &nbsp;|&nbsp;
+          RVOL: <strong style="color:#E2E8F0;">{f'{q.rvol:.2f}x' if (q and q.rvol is not None) else 'N/D'}</strong>
+        </div>
+      </div>
+      {reason_html}
+    </div>
+    """
+
+
+def _render_volatility_decay_section(stock_result: ScreenerStockResult) -> None:
+    daily_reset_etfs = [e for e in stock_result.etfs if e.definition.daily_reset]
+    if not daily_reset_etfs:
+        st.info("Ninguno de los ETFs mostrados para esta acción tiene reinicio diario (`daily_reset: true`).")
+        return
+
+    st.markdown("#### Comparativa de Volatility Decay (ETFs con reinicio diario)")
+    st.caption(
+        "Compara el rendimiento real acumulado (**1D, 1W, 1M**) del ETF frente al rendimiento teórico "
+        "(`factor × retorno subyacente`). Valores negativos en **Divergencia** reflejan arrastre/decaimiento por volatilidad."
+    )
+
+    decay_records: list[dict] = []
+    chart_records: list[dict] = []
+
+    for etf in daily_reset_etfs:
+        d = etf.definition
+        label = f"{d.symbol} ({d.direction} {d.leverage})"
+        for row in etf.volatility_decay:
+            decay_records.append(
+                {
+                    "ETF": d.symbol,
+                    "Perfil": f"{d.direction} {d.leverage}",
+                    "Tipo": d.type,
+                    "Horizonte": row.horizon,
+                    f"{stock_result.entry.ticker} (%)": row.underlying_return_pct,
+                    "Teórico (%)": row.theoretical_return_pct,
+                    "ETF Real (%)": row.etf_actual_return_pct,
+                    "Divergencia / Decay (%)": row.divergence_pct,
+                }
+            )
+            if row.theoretical_return_pct is not None and row.etf_actual_return_pct is not None:
+                chart_records.append(
+                    {
+                        "ETF": label,
+                        "Horizonte": row.horizon,
+                        "Serie": "Teórico",
+                        "Rendimiento (%)": row.theoretical_return_pct,
+                    }
+                )
+                chart_records.append(
+                    {
+                        "ETF": label,
+                        "Horizonte": row.horizon,
+                        "Serie": "Real ETF",
+                        "Rendimiento (%)": row.etf_actual_return_pct,
+                    }
+                )
+
+    decay_df = pd.DataFrame(decay_records)
+
+    def _style_divergence(val: object) -> str:
+        if val is None or pd.isna(val):
+            return "color: #94A3B8;"
+        num = float(val)
+        if num <= -1.0:
+            return "color: #FF5252; font-weight: 700;"
+        if num < 0:
+            return "color: #FBBF24; font-weight: 600;"
+        return "color: #00E676; font-weight: 600;"
+
+    col_tbl, col_chart = st.columns([1.35, 1.0], gap="medium")
+    with col_tbl:
+        styled = decay_df.style.map(_style_divergence, subset=["Divergencia / Decay (%)"])
+        st.dataframe(
+            styled,
+            width="stretch",
+            hide_index=True,
+            column_config={
+                f"{stock_result.entry.ticker} (%)": st.column_config.NumberColumn(format="%+.2f%%"),
+                "Teórico (%)": st.column_config.NumberColumn(format="%+.2f%%"),
+                "ETF Real (%)": st.column_config.NumberColumn(format="%+.2f%%"),
+                "Divergencia / Decay (%)": st.column_config.NumberColumn(format="%+.2f%%"),
+            },
+        )
+
+    with col_chart:
+        if chart_records:
+            chart_df = pd.DataFrame(chart_records)
+            selected_chart_etf = st.selectbox(
+                "Gráfico Teórico vs. Real por ETF",
+                options=list(dict.fromkeys(chart_df["ETF"].tolist())),
+                key=f"decay_chart_etf_{stock_result.entry.ticker}",
+            )
+            sub_df = chart_df[chart_df["ETF"] == selected_chart_etf]
+            chart = (
+                alt.Chart(sub_df)
+                .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4)
+                .encode(
+                    x=alt.X("Horizonte:N", sort=["1D", "1W", "1M"], title=None),
+                    xOffset=alt.XOffset("Serie:N", sort=["Teórico", "Real ETF"]),
+                    y=alt.Y("Rendimiento (%):Q", title="Retorno (%)"),
+                    color=alt.Color(
+                        "Serie:N",
+                        scale=alt.Scale(domain=["Teórico", "Real ETF"], range=["#64748B", "#00D4AA"]),
+                        legend=alt.Legend(orient="top", title=None),
+                    ),
+                    tooltip=[
+                        alt.Tooltip("Horizonte:N"),
+                        alt.Tooltip("Serie:N"),
+                        alt.Tooltip("Rendimiento (%):Q", format="+.2f"),
+                    ],
+                )
+                .properties(height=230)
+                .configure_view(strokeWidth=0)
+                .configure_axis(
+                    labelColor="#CBD5E1",
+                    titleColor="#94A3B8",
+                    gridColor="#1E293B",
+                )
+                .configure_legend(labelColor="#E2E8F0")
+            )
+            st.altair_chart(chart, width="stretch")
+        else:
+            st.caption("Actualiza los datos de mercado para visualizar el gráfico de decay.")
+
+
+def render_detail_panel(stock_result: ScreenerStockResult) -> None:
+    """Render the child detail panel for the currently selected underlying stock."""
+    entry = stock_result.entry
+    q = stock_result.quote
+    earnings = stock_result.earnings
+
+    platforms_badges = " ".join(
+        f'<span style="background:#1E293B;color:#CBD5E1;font-size:11px;padding:2px 8px;border-radius:999px;margin-right:4px;">{p}</span>'
+        for p in entry.tradable_on
+    )
+
+    sub_segment_badge = (
+        f'<span style="font-size:12px;color:#93C5FD;background:rgba(96,165,250,0.12);'
+        f'padding:2px 9px;border-radius:999px;margin-left:6px;">{entry.sub_segment}</span>'
+        if entry.sub_segment
+        else ""
+    )
+
+    st.markdown(
+        f"""
+        <div style="
+            background:linear-gradient(135deg, #131926 0%, #0F172A 100%);
+            border:1px solid #1E293B;
+            border-left:4px solid #00D4AA;
+            border-radius:10px;
+            padding:16px 18px;
+            margin-bottom:14px;
+        ">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <div>
+              <span style="font-size:22px;font-weight:800;color:#F8FAFC;">{entry.ticker}</span>
+              <span style="font-size:15px;color:#94A3B8;margin-left:10px;">{entry.name}</span>
+              <span style="font-size:12px;color:#00D4AA;background:rgba(0,212,170,0.12);padding:2px 9px;border-radius:999px;margin-left:10px;">{entry.sector}</span>
+              {sub_segment_badge}
+            </div>
+            <div>{platforms_badges}</div>
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # Underlying stock quick stats
+    m1, m2, m3, m4, m5, m6 = st.columns(6)
+    m1.metric("Precio", _fmt_price(q.price if q else None), _fmt_pct(q.change_pct if q else None))
+    m2.metric("Pre-Market", _fmt_pct(q.premarket_change_pct if q else None))
+    m3.metric("RVOL", f"{q.rvol:.2f}x" if (q and q.rvol is not None) else "N/D")
+    m4.metric("Dollar Vol.", _fmt_compact_money(q.effective_dollar_volume if q else None))
+    m5.metric("Rend. 1W / 1M", _fmt_pct(q.perf_1w if q else None), f"1M: {_fmt_pct(q.perf_1m if q else None)}", delta_color="off")
+    m6.metric(
+        "Beta / Volat. D",
+        f"{q.beta:.2f}" if (q and q.beta is not None) else "N/D",
+        f"Vol: {q.volatility_d:.2f}%" if (q and q.volatility_d is not None) else None,
+        delta_color="off",
+    )
+
+    # Optional Finnhub earnings & news block
+    if earnings is not None:
+        with st.expander(
+            f"Finnhub — Earnings ({earnings.next_earnings_date or 'Sin fecha próxima'}) y Noticias recientes",
+            expanded=False,
+        ):
+            e1, e2, e3 = st.columns(3)
+            e1.metric("Próximo Earnings", earnings.next_earnings_date or "N/D")
+            e2.metric("EPS Estimado", f"${earnings.eps_estimate:.2f}" if earnings.eps_estimate is not None else "N/D")
+            e3.metric(
+                "Ingresos Est.",
+                _fmt_compact_money(earnings.revenue_estimate) if earnings.revenue_estimate is not None else "N/D",
+            )
+            if earnings.news:
+                st.markdown("**Últimas noticias:**")
+                for article in earnings.news:
+                    src = f" — *{article.source}*" if article.source else ""
+                    pub = f" (`{article.published_at}`)" if article.published_at else ""
+                    if article.url:
+                        st.markdown(f"- [{article.headline}]({article.url}){src}{pub}")
+                    else:
+                        st.markdown(f"- {article.headline}{src}{pub}")
+            else:
+                st.caption("Sin noticias recientes en los últimos 7 días.")
+
+    st.markdown(
+        f"#### ETFs Vinculados a {entry.ticker} ({len(stock_result.etfs)} visibles · "
+        f"{stock_result.liquid_etfs_count}/{stock_result.total_etfs_count} líquidos)"
+    )
+
+    if not stock_result.etfs:
+        st.warning(
+            "Todos los ETFs vinculados a esta acción quedaron ocultos por los filtros actuales de liquidez, dirección o apalancamiento."
+        )
+        return
+
+    # Visual quick-scan cards (2 columns)
+    cards_per_row = 2
+    for idx in range(0, len(stock_result.etfs), cards_per_row):
+        cols = st.columns(cards_per_row)
+        for offset, col in enumerate(cols):
+            if idx + offset < len(stock_result.etfs):
+                with col:
+                    st.markdown(_etf_badge_html(stock_result.etfs[idx + offset]), unsafe_allow_html=True)
+
+    # Structured ETF table for sorting/scanning
+    etf_df = etfs_to_dataframe(stock_result)
+    st.dataframe(
+        etf_df,
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "Precio ($)": st.column_config.NumberColumn(format="$%.2f"),
+            "Cambio 1D (%)": st.column_config.NumberColumn(format="%+.2f%%"),
+            "Pre-Market (%)": st.column_config.NumberColumn(format="%+.2f%%"),
+            "RVOL": st.column_config.NumberColumn(format="%.2fx"),
+            "Vol. Promedio": st.column_config.NumberColumn(format="%,.0f"),
+            "Dollar Vol ($)": st.column_config.NumberColumn(format="$%,.0f"),
+            "1W (%)": st.column_config.NumberColumn(format="%+.2f%%"),
+            "1M (%)": st.column_config.NumberColumn(format="%+.2f%%"),
+        },
+    )
+
+    st.divider()
+    _render_volatility_decay_section(stock_result)

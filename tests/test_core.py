@@ -1,0 +1,554 @@
+"""Unit tests for the headless core engine (catalog, cache, screener, volatility decay, exporter)."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+import requests
+
+from core.cache import MarketCache
+from core.catalog import CatalogManager, SettingsManager, merge_catalogs
+from core.exporter import export_to_csv, export_to_markdown
+from core.models import (
+    EarningsInfo,
+    ETFDefinition,
+    MarketQuote,
+    NewsItem,
+    ScreenerFilters,
+    StockCatalogEntry,
+    UserSettings,
+)
+from core.screener import (
+    compute_kpis,
+    compute_volatility_decay,
+    evaluate_etf_liquidity,
+    screen_stocks,
+)
+
+
+def _sample_catalog() -> list[StockCatalogEntry]:
+    return [
+        StockCatalogEntry(
+            ticker="NVDA",
+            name="NVIDIA Corp",
+            sector="Semiconductors",
+            tradable_on=["NASDAQ", "Bitunix"],
+            etfs=[
+                ETFDefinition(symbol="NVDL", type="Single-Stock", leverage="2x", direction="Long", daily_reset=True),
+                ETFDefinition(symbol="NVD", type="Single-Stock", leverage="2x", direction="Short", daily_reset=True),
+                ETFDefinition(symbol="SOXL", type="Sector", leverage="3x", direction="Long", daily_reset=True),
+            ],
+        ),
+        StockCatalogEntry(
+            ticker="TSLA",
+            name="Tesla Inc",
+            sector="Automotive & EV",
+            tradable_on=["NASDAQ"],
+            etfs=[
+                ETFDefinition(symbol="TSLL", type="Single-Stock", leverage="2x", direction="Long", daily_reset=True),
+                ETFDefinition(symbol="QQQ", type="Index", leverage="1x", direction="Long", daily_reset=False),
+            ],
+        ),
+        StockCatalogEntry(
+            ticker="XYZ",
+            name="Sector Only Co",
+            sector="Industrial",
+            tradable_on=["NYSE"],
+            etfs=[
+                ETFDefinition(symbol="QQQ", type="Index", leverage="1x", direction="Long", daily_reset=False),
+            ],
+        ),
+    ]
+
+
+def _sample_quotes() -> dict[str, MarketQuote]:
+    return {
+        "NVDA": MarketQuote(
+            symbol="NVDA",
+            asset_kind="stock",
+            price=140.0,
+            change_pct=3.5,
+            premarket_change_pct=1.2,
+            volume=90_000_000,
+            avg_volume=50_000_000,
+            dollar_volume=12_600_000_000,
+            avg_dollar_volume=7_000_000_000,
+            rvol=1.8,
+            perf_1d=3.5,
+            perf_1w=10.0,
+            perf_1m=-10.0,
+        ),
+        "NVDL": MarketQuote(
+            symbol="NVDL",
+            asset_kind="etf",
+            price=50.0,
+            change_pct=6.9,
+            premarket_change_pct=2.4,
+            volume=20_000_000,
+            avg_volume=15_000_000,
+            dollar_volume=1_000_000_000,
+            avg_dollar_volume=750_000_000,
+            rvol=1.6,
+            perf_1d=6.9,
+            perf_1w=18.5,
+            perf_1m=-25.0,
+        ),
+        "NVD": MarketQuote(
+            symbol="NVD",
+            asset_kind="etf",
+            price=12.0,
+            change_pct=-7.1,
+            premarket_change_pct=-2.3,
+            volume=50_000,
+            avg_volume=40_000,
+            dollar_volume=600_000,
+            avg_dollar_volume=480_000,
+            rvol=1.25,
+            perf_1d=-7.1,
+            perf_1w=-21.5,
+            perf_1m=16.0,
+        ),
+        "SOXL": MarketQuote(
+            symbol="SOXL",
+            asset_kind="etf",
+            price=35.0,
+            change_pct=9.0,
+            volume=40_000_000,
+            avg_volume=35_000_000,
+            dollar_volume=1_400_000_000,
+            avg_dollar_volume=1_225_000_000,
+            rvol=1.14,
+            perf_1d=9.0,
+            perf_1w=26.0,
+            perf_1m=-34.0,
+        ),
+        "TSLA": MarketQuote(
+            symbol="TSLA",
+            asset_kind="stock",
+            price=250.0,
+            change_pct=-2.0,
+            premarket_change_pct=-0.5,
+            volume=60_000_000,
+            avg_volume=55_000_000,
+            dollar_volume=15_000_000_000,
+            avg_dollar_volume=13_750_000_000,
+            rvol=1.09,
+            perf_1d=-2.0,
+            perf_1w=-4.0,
+            perf_1m=5.0,
+        ),
+        "TSLL": MarketQuote(
+            symbol="TSLL",
+            asset_kind="etf",
+            price=15.0,
+            change_pct=-4.1,
+            volume=30_000_000,
+            avg_volume=25_000_000,
+            dollar_volume=450_000_000,
+            avg_dollar_volume=375_000_000,
+            rvol=1.2,
+            perf_1d=-4.1,
+            perf_1w=-8.5,
+            perf_1m=8.0,
+        ),
+        "QQQ": MarketQuote(
+            symbol="QQQ",
+            asset_kind="etf",
+            price=500.0,
+            change_pct=0.8,
+            volume=35_000_000,
+            avg_volume=30_000_000,
+            dollar_volume=17_500_000_000,
+            avg_dollar_volume=15_000_000_000,
+            rvol=1.16,
+            perf_1d=0.8,
+            perf_1w=2.1,
+            perf_1m=4.5,
+        ),
+        "XYZ": MarketQuote(
+            symbol="XYZ",
+            asset_kind="stock",
+            price=25.0,
+            change_pct=0.5,
+            premarket_change_pct=0.0,
+            volume=500_000,
+            avg_volume=400_000,
+            dollar_volume=12_500_000,
+            avg_dollar_volume=10_000_000,
+            rvol=1.25,
+            perf_1d=0.5,
+            perf_1w=1.0,
+            perf_1m=2.0,
+        ),
+    }
+
+
+def test_core_has_no_ui_dependency() -> None:
+    """Ensure core engine imports never pull in Streamlit."""
+    assert "streamlit" not in sys.modules
+
+
+def test_catalog_base_and_custom_merge(tmp_path: Path) -> None:
+    base_file = tmp_path / "catalog_etfs.json"
+    remote_cache = tmp_path / "catalog_remote_cache.json"
+    custom_file = tmp_path / "custom_catalog.json"
+
+    base_data = [entry.model_dump(mode="json") for entry in _sample_catalog()[:2]]
+    base_file.write_text(json.dumps(base_data), encoding="utf-8")
+
+    manager = CatalogManager(
+        base_catalog_path=base_file,
+        remote_cache_path=remote_cache,
+        custom_catalog_path=custom_file,
+    )
+
+    # Import custom entry modifying NVDA (adding an ETF) and adding a new ticker AVGO
+    custom_payload = json.dumps(
+        [
+            {
+                "ticker": "NVDA",
+                "name": "NVIDIA Corp",
+                "sector": "Semiconductors",
+                "tradable_on": ["NYSE_TEST"],
+                "etfs": [
+                    {"symbol": "NVDU", "type": "Single-Stock", "leverage": "2x", "direction": "Long", "daily_reset": True}
+                ],
+            },
+            {
+                "ticker": "AVGO",
+                "name": "Broadcom Inc",
+                "sector": "Semiconductors",
+                "tradable_on": ["NASDAQ"],
+                "etfs": [
+                    {"symbol": "AVGX", "type": "Single-Stock", "leverage": "2x", "direction": "Long", "daily_reset": True}
+                ],
+            },
+        ]
+    )
+    _, imported_count = manager.import_custom_json(custom_payload)
+    assert imported_count == 2
+
+    entries, status = manager.load_catalog()
+    assert status.source == "local_base"
+    assert status.custom_stocks_merged == 2
+    assert [e.ticker for e in entries] == ["NVDA", "TSLA", "AVGO"]
+
+    nvda = entries[0]
+    assert "Bitunix" in nvda.tradable_on
+    assert "NYSE_TEST" in nvda.tradable_on
+    assert {e.symbol for e in nvda.etfs} == {"NVDL", "NVD", "SOXL", "NVDU"}
+
+
+def test_catalog_remote_sync_and_offline_fallback(tmp_path: Path) -> None:
+    base_file = tmp_path / "catalog_etfs.json"
+    remote_cache = tmp_path / "catalog_remote_cache.json"
+    custom_file = tmp_path / "custom_catalog.json"
+
+    base_data = [entry.model_dump(mode="json") for entry in _sample_catalog()[:1]]
+    base_file.write_text(json.dumps(base_data), encoding="utf-8")
+
+    manager = CatalogManager(
+        base_catalog_path=base_file,
+        remote_cache_path=remote_cache,
+        custom_catalog_path=custom_file,
+    )
+
+    # 1. Network error falls back cleanly to local base
+    with patch("core.catalog.requests.get", side_effect=requests.ConnectionError("offline")):
+        entries, res = manager.sync_remote_catalog("https://example.com/catalog.json")
+    assert res.source == "local_base"
+    assert res.remote_synced is False
+    assert len(entries) == 1
+
+    # 2. Valid remote JSON updates cache
+    remote_data = [entry.model_dump(mode="json") for entry in _sample_catalog()[:2]]
+    mock_resp = MagicMock()
+    mock_resp.raise_for_status.return_value = None
+    mock_resp.json.return_value = remote_data
+
+    with patch("core.catalog.requests.get", return_value=mock_resp):
+        entries, res = manager.sync_remote_catalog("https://example.com/catalog.json")
+    assert res.source == "remote"
+    assert res.remote_synced is True
+    assert len(entries) == 2
+    assert remote_cache.exists()
+
+    # 3. Invalid remote schema falls back to cached remote copy
+    bad_resp = MagicMock()
+    bad_resp.raise_for_status.return_value = None
+    bad_resp.json.return_value = [{"ticker": "BAD_NO_NAME"}]
+    with patch("core.catalog.requests.get", return_value=bad_resp):
+        entries, res = manager.sync_remote_catalog("https://example.com/catalog.json")
+    assert res.source == "cached_remote"
+    assert res.remote_synced is False
+    assert len(entries) == 2
+
+
+def test_sqlite_cache_persistence_and_history_pruning(tmp_path: Path) -> None:
+    db_path = tmp_path / "test_cache.db"
+    cache = MarketCache(db_path=db_path, max_history_per_symbol=3)
+
+    quotes = list(_sample_quotes().values())
+    for i in range(5):
+        updated = [q.model_copy(update={"price": (q.price or 10.0) + i}) for q in quotes]
+        cache.upsert_quotes(updated, source_label="live")
+
+    stored = cache.get_all_quotes()
+    assert "NVDA" in stored
+    assert stored["NVDA"].price == pytest.approx(144.0)
+
+    history = cache.get_quote_history("NVDA", limit=10)
+    assert len(history) == 3
+    assert [h["price"] for h in history] == [142.0, 143.0, 144.0]
+
+    earnings = EarningsInfo(
+        ticker="NVDA",
+        next_earnings_date="2027-02-26",
+        eps_estimate=0.89,
+        news=[NewsItem(headline="NVIDIA announces next-gen GPU", source="Reuters")],
+    )
+    cache.upsert_earnings([earnings])
+    stored_earnings = cache.get_all_earnings()
+    assert stored_earnings["NVDA"].next_earnings_date == "2027-02-26"
+    assert stored_earnings["NVDA"].eps_estimate == pytest.approx(0.89)
+    assert len(stored_earnings["NVDA"].news) == 1
+
+
+def test_volatility_decay_calculations() -> None:
+    quotes = _sample_quotes()
+    nvda_q = quotes["NVDA"]
+
+    # Long 2x daily reset ETF
+    nvdl_def = ETFDefinition(symbol="NVDL", type="Single-Stock", leverage="2x", direction="Long", daily_reset=True)
+    rows = compute_volatility_decay(nvda_q, nvdl_def, quotes["NVDL"])
+    by_horizon = {r.horizon: r for r in rows}
+
+    assert by_horizon["1D"].theoretical_return_pct == pytest.approx(7.0)
+    assert by_horizon["1D"].etf_actual_return_pct == pytest.approx(6.9)
+    assert by_horizon["1D"].divergence_pct == pytest.approx(-0.1)
+
+    assert by_horizon["1W"].theoretical_return_pct == pytest.approx(20.0)
+    assert by_horizon["1W"].divergence_pct == pytest.approx(-1.5)
+
+    assert by_horizon["1M"].theoretical_return_pct == pytest.approx(-20.0)
+    assert by_horizon["1M"].etf_actual_return_pct == pytest.approx(-25.0)
+    assert by_horizon["1M"].divergence_pct == pytest.approx(-5.0)
+
+    # Short 2x daily reset ETF
+    nvd_def = ETFDefinition(symbol="NVD", type="Single-Stock", leverage="2x", direction="Short", daily_reset=True)
+    short_rows = compute_volatility_decay(nvda_q, nvd_def, quotes["NVD"])
+    short_1m = {r.horizon: r for r in short_rows}["1M"]
+    # Underlying -10% * (-2x) = +20% theoretical; actual +16% => -4.0% decay
+    assert short_1m.theoretical_return_pct == pytest.approx(20.0)
+    assert short_1m.divergence_pct == pytest.approx(-4.0)
+
+    # Non-daily reset ETF (QQQ) -> no decay rows
+    qqq_def = ETFDefinition(symbol="QQQ", type="Index", leverage="1x", direction="Long", daily_reset=False)
+    assert compute_volatility_decay(nvda_q, qqq_def, quotes["QQQ"]) == []
+
+
+def test_screener_filters_and_liquidity_controls() -> None:
+    catalog = _sample_catalog()
+    quotes = _sample_quotes()
+
+    # Filter Bitunix + Single-Stock + liquidity warning (not hiding illiquid ETFs)
+    filters = ScreenerFilters(
+        tradable_on=["Bitunix"],
+        only_with_single_stock_etf=True,
+        min_rvol=1.5,
+        min_etf_avg_volume=100_000,
+        min_etf_dollar_volume=1_000_000,
+        hide_illiquid_etfs=False,
+    )
+    results = screen_stocks(catalog, quotes, filters=filters)
+    assert len(results) == 1
+    assert results[0].entry.ticker == "NVDA"
+    assert results[0].total_etfs_count == 3
+    assert results[0].liquid_etfs_count == 2
+
+    etf_by_sym = {e.definition.symbol: e for e in results[0].etfs}
+    assert etf_by_sym["NVDL"].is_liquid is True
+    assert etf_by_sym["NVD"].is_liquid is False
+    assert len(etf_by_sym["NVD"].illiquidity_reasons) == 2
+
+    # Now hide illiquid ETFs
+    filters_hide = filters.model_copy(update={"hide_illiquid_etfs": True})
+    results_hidden = screen_stocks(catalog, quotes, filters=filters_hide)
+    assert [e.definition.symbol for e in results_hidden[0].etfs] == ["NVDL", "SOXL"]
+
+    # Direction filter: only Short ETFs
+    short_only = screen_stocks(catalog, quotes, filters=ScreenerFilters(etf_directions=["Short"]))
+    assert [r.entry.ticker for r in short_only] == ["NVDA"]
+    assert [e.definition.symbol for e in short_only[0].etfs] == ["NVD"]
+
+
+def test_kpis_and_exporters() -> None:
+    catalog = _sample_catalog()
+    quotes = _sample_quotes()
+    results = screen_stocks(catalog, quotes, filters=ScreenerFilters())
+
+    kpis = compute_kpis(results)
+    assert kpis["filtered_stocks"] == 3
+    assert kpis["top_gainer"] == ("NVDA", 3.5)
+    assert kpis["top_loser"] == ("TSLA", -2.0)
+    assert kpis["high_rvol_stocks"] == 1
+    assert kpis["high_rvol_etfs"] == 1
+    assert kpis["high_rvol_total"] == 2
+
+    csv_text = export_to_csv(results)
+    assert "NVDA" in csv_text
+    assert "NVDL(" in csv_text
+
+    md_text = export_to_markdown(results, last_updated="2026-12-20T14:00:00Z")
+    assert "## Stock & ETF Screener" in md_text
+    assert "**NVDA**" in md_text
+    assert "`NVDL`" in md_text
+
+
+def test_settings_manager_persistence(tmp_path: Path) -> None:
+    settings_path = tmp_path / "config" / "user_settings.json"
+    mgr = SettingsManager(settings_path=settings_path)
+    assert mgr.load().finnhub_api_key == ""
+
+    mgr.save(
+        UserSettings(
+            finnhub_api_key="test_key_local_only",
+            remote_catalog_url="https://raw.githubusercontent.com/user/repo/main/catalog.json",
+            auto_refresh_minutes=15,
+        )
+    )
+    loaded = mgr.load()
+    assert loaded.finnhub_api_key == "test_key_local_only"
+    assert loaded.auto_refresh_minutes == 15
+
+
+def test_sub_segment_field_tags_and_filters() -> None:
+    from core.screener import results_to_dataframe
+
+    entries = [
+        StockCatalogEntry(
+            ticker="GOOGL",
+            name="Alphabet Inc",
+            sector="Big Tech",
+            sub_segment="Search / Cloud / AI",
+            tradable_on=["NASDAQ"],
+        ),
+        StockCatalogEntry(
+            ticker="MSFT",
+            name="Microsoft Corp",
+            sector="Big Tech",
+            sub_segment="Cloud / Enterprise Software / AI",
+            tradable_on=["NASDAQ"],
+        ),
+        StockCatalogEntry(
+            ticker="LEGACY",
+            name="No Subsegment Inc",
+            sector="Industrial",
+            tradable_on=["NYSE"],
+        ),
+    ]
+
+    assert entries[0].sub_segment_tags == ["Search", "Cloud", "AI"]
+    assert entries[2].sub_segment is None
+    assert entries[2].sub_segment_tags == []
+
+    # Tag filter ("Cloud") matches GOOGL and MSFT
+    by_tag = screen_stocks(entries, {}, filters=ScreenerFilters(sub_segment_tags=["Cloud"]))
+    assert {r.entry.ticker for r in by_tag} == {"GOOGL", "MSFT"}
+
+    # Free-text sub-segment filter ("search") matches only GOOGL
+    by_text = screen_stocks(entries, {}, filters=ScreenerFilters(sub_segment_query="search"))
+    assert [r.entry.ticker for r in by_text] == ["GOOGL"]
+
+    # Visible Sub-segmento column in parent dataframe
+    df = results_to_dataframe(screen_stocks(entries, {}, filters=ScreenerFilters()))
+    assert "Sub-segmento" in df.columns
+    sub_by_ticker = dict(zip(df["Ticker"], df["Sub-segmento"]))
+    assert sub_by_ticker["GOOGL"] == "Search / Cloud / AI"
+    assert sub_by_ticker["LEGACY"] == "—"
+
+    # Custom catalog merge preserves and can override sub_segment
+    custom = [
+        StockCatalogEntry(
+            ticker="LEGACY",
+            name="No Subsegment Inc",
+            sector="Industrial",
+            sub_segment="Robotics / Automation",
+        )
+    ]
+    merged, _ = merge_catalogs(entries, custom)
+    merged_map = {e.ticker: e for e in merged}
+    assert merged_map["GOOGL"].sub_segment == "Search / Cloud / AI"
+    assert merged_map["LEGACY"].sub_segment == "Robotics / Automation"
+
+
+def test_relational_v12_catalog_adapter() -> None:
+    from core.catalog import validate_catalog_payload
+
+    v12_payload = {
+        "metadata": {
+            "schema_version": "1.2.0",
+            "exchange": "Bitunix",
+        },
+        "stocks": [
+            {
+                "ticker_bitunix": "AMDUSDT",
+                "symbol": "AMD",
+                "company": "Advanced Micro Devices (AMD)",
+                "sub_segment": "Diseño fabless (CPUs, GPUs y aceleradores de IA)",
+                "category": "semiconductor_pure",
+                "market": "US",
+                "exchange_label": "NASDAQ",
+                "underlying_id": "AMD",
+                "linked_etfs": ["AMDLUSDT", "DAMDUSDT"],
+                "basket_exposure_etfs": ["ARTYUSDT"],
+            }
+        ],
+        "etfs": [
+            {
+                "ticker_bitunix": "AMDLUSDT",
+                "symbol": "AMDL",
+                "category": "single_stock_leveraged",
+                "leverage": 2.0,
+                "direction": "LONG",
+                "daily_reset": True,
+            },
+            {
+                "ticker_bitunix": "DAMDUSDT",
+                "symbol": "DAMD",
+                "category": "single_stock_leveraged",
+                "leverage": -2.0,
+                "direction": "SHORT",
+                "daily_reset": True,
+            },
+            {
+                "ticker_bitunix": "ARTYUSDT",
+                "symbol": "ARTY",
+                "category": "thematic_1x",
+                "leverage": 1.0,
+                "direction": "LONG",
+                "daily_reset": False,
+            },
+        ],
+        "underlyings": {},
+        "relations": [],
+    }
+
+    entries = validate_catalog_payload(v12_payload)
+    assert len(entries) == 1
+    amd = entries[0]
+    assert amd.ticker == "AMD"
+    assert amd.sector == "Semiconductors"
+    assert amd.tradable_on == ["NASDAQ", "Bitunix"]
+    assert amd.sub_segment_tags == ["Diseño fabless"]
+    assert {e.symbol for e in amd.etfs} == {"AMDL", "DAMD", "ARTY"}
+    damd = next(e for e in amd.etfs if e.symbol == "DAMD")
+    assert damd.direction == "Short"
+    assert damd.leverage == "2x"
+    assert damd.type == "Single-Stock"
+
+

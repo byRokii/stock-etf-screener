@@ -1,0 +1,27 @@
+# Python & uv
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# Local user secrets, custom catalog, and caches (NEVER commit API keys)
+config/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# PyInstaller & Inno Setup build outputs
+dist/
+build/output/
+build/work/
+*.spec
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
