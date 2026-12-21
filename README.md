@@ -42,6 +42,16 @@ Si además deseas ver la **próxima fecha de *earnings***, el **EPS estimado** y
 
 ---
 
+## Cómo Actualizar el Dashboard (sin perder tu configuración)
+
+* **Actualizaciones del catálogo (acciones, ETFs, sub-segmentos):** son automáticas en cada inicio desde la URL remota de GitHub.
+* **Actualizaciones del código (instalación portable desde ZIP):** tienes 3 formas seguras que **nunca tocan `config/` ni `market_cache.db`**:
+  1. **Desde el propio dashboard (sin tokens):** descarga el nuevo ZIP en GitHub (*Code → Download ZIP*), abre **Configuración y Catálogo → 5. Actualización de la Aplicación → Actualizar desde archivo ZIP**, selecciona el `.zip` y pulsa **Aplicar actualización desde ZIP**.
+  2. **Arrastrar y soltar en Windows:** arrastra el `.zip` descargado encima de `scripts\Actualizar_desde_ZIP.bat` (o guárdalo como `update.zip` en la raíz del proyecto y abre `Iniciar_Screener.bat`).
+  3. **Directo desde GitHub en 1 clic:** en **Configuración y Catálogo → Actualización directa desde GitHub**, ingresa opcionalmente un token de solo lectura (si el repo es privado) y pulsa **Descargar y actualizar ahora**. *(Si clonaste con `git clone`, `Iniciar_Screener.bat` / `.command` ejecuta `git pull --ff-only` automáticamente).*
+
+---
+
 ## Empaquetado como Instalador Tradicional de Windows (`.exe`)
 
 Para distribuir un instalador clásico de Windows con accesos directos en Escritorio y Menú Inicio:

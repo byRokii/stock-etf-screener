@@ -11,6 +11,12 @@ from pydantic import ValidationError
 from core.catalog import CatalogManager, SettingsManager
 from core.fetcher import FinnhubClient
 from core.models import ETFDefinition, StockCatalogEntry, UserSettings
+from core.updater import (
+    apply_update_from_zip_bytes,
+    check_github_latest_commit,
+    download_and_apply_github_update,
+    get_app_version,
+)
 
 
 def render_settings_view(
@@ -263,3 +269,113 @@ def render_settings_view(
                 st.rerun()
             except (json.JSONDecodeError, ValueError, ValidationError) as exc:
                 st.error(f"JSON inválido según el esquema del catálogo: {exc}")
+
+    st.divider()
+
+    # 5. Safe application updater (for ZIP installs and GitHub)
+    current_ver = get_app_version()
+    st.markdown(f"#### 5. Actualización de la Aplicación *(versión instalada: `v{current_ver}`)*")
+    st.caption(
+        "Actualiza el código del dashboard sin perder tu `config/` (API keys, tickers propios) "
+        "ni tu caché SQLite (`market_cache.db`)."
+    )
+
+    upd_zip_tab, upd_gh_tab = st.tabs(
+        ["Actualizar desde archivo ZIP (sin tokens)", "Actualización directa desde GitHub (1 clic)"]
+    )
+
+    with upd_zip_tab:
+        st.caption(
+            "Ideal para repositorios privados: descarga el nuevo archivo en GitHub "
+            "(**Code → Download ZIP**), súbelo aquí y aplica la actualización con un clic."
+        )
+        uploaded_zip = st.file_uploader(
+            "Selecciona el archivo .zip descargado de GitHub",
+            type=["zip"],
+            key="cfg_app_update_zip",
+        )
+        if st.button(
+            "Aplicar actualización desde ZIP",
+            type="primary",
+            disabled=(uploaded_zip is None),
+            key="btn_apply_zip_update",
+        ):
+            assert uploaded_zip is not None
+            with st.spinner("Aplicando actualización de forma segura..."):
+                upd_res = apply_update_from_zip_bytes(uploaded_zip.getvalue())
+            if upd_res.success:
+                st.success(upd_res.message)
+                with st.expander(f"Ver archivos actualizados ({len(upd_res.updated_files)})"):
+                    st.code("\n".join(upd_res.updated_files), language="text")
+            else:
+                st.error(upd_res.message)
+
+    with upd_gh_tab:
+        st.caption(
+            "Descarga la última versión directamente desde GitHub. Si el repositorio es **privado**, "
+            "necesitas guardar un *Personal Access Token* (solo lectura `Contents: Read-only`) localmente."
+        )
+        u1, u2 = st.columns([2, 1])
+        with u1:
+            upd_repo = st.text_input(
+                "Repositorio GitHub (usuario/repo)",
+                value=settings.app_update_repo,
+                key="cfg_upd_repo",
+            )
+        with u2:
+            upd_branch = st.text_input(
+                "Rama",
+                value=settings.app_update_branch,
+                key="cfg_upd_branch",
+            )
+
+        upd_token = st.text_input(
+            "GitHub Token de solo lectura (opcional; requerido solo para repos privados)",
+            value=settings.github_update_token,
+            type="password",
+            placeholder="github_pat_... (se guarda solo en config/user_settings.json)",
+            key="cfg_upd_token",
+        )
+
+        ub1, ub2, ub3 = st.columns(3)
+        with ub1:
+            if st.button("Guardar config. de actualización", width="stretch", key="btn_save_upd_cfg"):
+                updated = settings.model_copy(
+                    update={
+                        "app_update_repo": upd_repo.strip(),
+                        "app_update_branch": upd_branch.strip() or "main",
+                        "github_update_token": upd_token.strip(),
+                    }
+                )
+                settings_manager.save(updated)
+                st.session_state["user_settings"] = updated
+                st.success("Configuración de actualización guardada localmente.")
+        with ub2:
+            if st.button("Comprobar última versión", width="stretch", key="btn_check_gh_upd"):
+                ok, msg = check_github_latest_commit(
+                    repo_slug=upd_repo.strip(),
+                    branch=upd_branch.strip() or "main",
+                    github_token=upd_token.strip(),
+                )
+                if ok:
+                    st.info(msg)
+                else:
+                    st.warning(msg)
+        with ub3:
+            if st.button(
+                "Descargar y actualizar ahora",
+                type="primary",
+                width="stretch",
+                key="btn_run_gh_upd",
+            ):
+                with st.spinner("Descargando y aplicando última versión desde GitHub..."):
+                    upd_res = download_and_apply_github_update(
+                        repo_slug=upd_repo.strip(),
+                        branch=upd_branch.strip() or "main",
+                        github_token=upd_token.strip(),
+                    )
+                if upd_res.success:
+                    st.success(upd_res.message)
+                else:
+                    st.error(upd_res.message)
+

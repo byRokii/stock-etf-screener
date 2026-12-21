@@ -27,6 +27,14 @@ from core.screener import (
     results_to_dataframe,
     screen_stocks,
 )
+from core.updater import (
+    UpdateResult,
+    apply_update_from_zip_bytes,
+    apply_update_from_zip_file,
+    check_github_latest_commit,
+    download_and_apply_github_update,
+    get_app_version,
+)
 
 __all__ = [
     "CatalogManager",
@@ -45,14 +53,20 @@ __all__ = [
     "SettingsManager",
     "StockCatalogEntry",
     "TradingViewFetcher",
+    "UpdateResult",
     "UserSettings",
     "VolatilityDecayRow",
+    "apply_update_from_zip_bytes",
+    "apply_update_from_zip_file",
+    "check_github_latest_commit",
     "compute_kpis",
     "compute_volatility_decay",
+    "download_and_apply_github_update",
     "etfs_to_dataframe",
     "evaluate_etf_liquidity",
     "export_to_csv",
     "export_to_markdown",
+    "get_app_version",
     "get_bundle_dir",
     "get_runtime_dir",
     "merge_catalogs",

@@ -14,7 +14,7 @@ echo ""
 export PATH="${HOME}/.local/bin:${HOME}/.cargo/bin:${PATH}"
 
 if ! command -v uv >/dev/null 2>&1; then
-  echo "[1/3] No se encontro 'uv'. Instalando automaticamente..."
+  echo "[1/4] No se encontro 'uv'. Instalando automaticamente..."
   curl -LsSf https://astral.sh/uv/install.sh | sh
   export PATH="${HOME}/.local/bin:${HOME}/.cargo/bin:${PATH}"
   if ! command -v uv >/dev/null 2>&1; then
@@ -25,13 +25,30 @@ if ! command -v uv >/dev/null 2>&1; then
     exit 1
   fi
 else
-  echo "[1/3] 'uv' detectado correctamente."
+  echo "[1/4] 'uv' detectado correctamente."
 fi
 
-echo "[2/3] Preparando entorno Python y dependencias (uv sync)..."
+# Auto-actualizacion segura (si existe .git o update.zip)
+if [ -d ".git" ] && command -v git >/dev/null 2>&1; then
+  echo "[2/4] Buscando actualizaciones en GitHub (git pull --ff-only)..."
+  if git pull --ff-only >/dev/null 2>&1; then
+    echo "      Repositorio actualizado correctamente."
+  else
+    echo "      Sin conexion o con cambios locales; continuando con la version actual."
+  fi
+elif [ -f "update.zip" ]; then
+  echo "[2/4] Detectado 'update.zip'. Aplicando actualizacion de forma segura..."
+  if uv run python -m core.updater "update.zip"; then
+    rm -f "update.zip"
+  fi
+else
+  echo "[2/4] Modo carpeta portable (puedes actualizar desde Configuracion -> Actualizacion de la App)."
+fi
+
+echo "[3/4] Preparando entorno Python y dependencias (uv sync)..."
 uv sync
 
-echo "[3/3] Iniciando Stock & ETF Screener en tu navegador..."
+echo "[4/4] Iniciando Stock & ETF Screener en tu navegador..."
 echo "      (Presiona Ctrl+C o cierra esta terminal para detener el dashboard)"
 echo ""
 uv run python run_app.py

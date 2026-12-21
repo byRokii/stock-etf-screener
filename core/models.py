@@ -233,6 +233,10 @@ DEFAULT_REMOTE_CATALOG_URL = (
 )
 
 
+DEFAULT_APP_UPDATE_REPO = "byRokii/stock-etf-screener"
+DEFAULT_APP_UPDATE_BRANCH = "main"
+
+
 class UserSettings(BaseModel):
     """Local user settings stored outside version control in config/user_settings.json."""
 
@@ -241,6 +245,9 @@ class UserSettings(BaseModel):
     auto_refresh_minutes: int = Field(default=0, ge=0, le=120)
     default_min_etf_avg_volume: float = Field(default=100_000.0, ge=0.0)
     default_min_etf_dollar_volume: float = Field(default=1_000_000.0, ge=0.0)
+    app_update_repo: str = DEFAULT_APP_UPDATE_REPO
+    app_update_branch: str = DEFAULT_APP_UPDATE_BRANCH
+    github_update_token: str = ""
 
 
 class ScreenerFilters(BaseModel):
