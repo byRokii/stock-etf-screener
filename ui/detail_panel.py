@@ -193,11 +193,18 @@ def _render_volatility_decay_section(stock_result: ScreenerStockResult) -> None:
     with col_chart:
         if chart_records:
             chart_df = pd.DataFrame(chart_records)
-            selected_chart_etf = st.selectbox(
-                "Gráfico Teórico vs. Real por ETF",
-                options=list(dict.fromkeys(chart_df["ETF"].tolist())),
-                key=f"decay_chart_etf_{stock_result.entry.ticker}",
-            )
+            chart_etfs = list(dict.fromkeys(chart_df["ETF"].tolist()))
+            if len(chart_etfs) == 1:
+                selected_chart_etf = chart_etfs[0]
+                st.markdown(f"**Gráfico Teórico vs. Real — `{selected_chart_etf}`**")
+            else:
+                picked = st.segmented_control(
+                    "Gráfico Teórico vs. Real por ETF",
+                    options=chart_etfs,
+                    default=chart_etfs[0],
+                    key=f"decay_chart_etf_{stock_result.entry.ticker}",
+                )
+                selected_chart_etf = picked or chart_etfs[0]
             sub_df = chart_df[chart_df["ETF"] == selected_chart_etf]
             chart = (
                 alt.Chart(sub_df)
