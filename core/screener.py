@@ -5,6 +5,7 @@ Operates exclusively against in-memory / SQLite cached snapshots with zero UI de
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Optional
 
 import pandas as pd
@@ -101,6 +102,74 @@ def evaluate_etf_liquidity(
     return len(reasons) == 0, reasons
 
 
+def resolve_earnings_info(
+    quote: Optional[MarketQuote],
+    finnhub_earnings: Optional[EarningsInfo],
+    today: Optional[date] = None,
+) -> tuple[Optional[str], Optional[float], Optional[int], str]:
+    """Resolve next earnings date & EPS estimate (Finnhub preferred, TradingView automatic fallback).
+
+    Returns:
+        (earnings_date_iso, eps_estimate, days_until_earnings, source_label)
+    """
+    ref_today = today or date.today()
+    next_date: Optional[str] = None
+    eps_est: Optional[float] = None
+    source = ""
+
+    if finnhub_earnings and finnhub_earnings.next_earnings_date:
+        next_date = finnhub_earnings.next_earnings_date
+        eps_est = finnhub_earnings.eps_estimate
+        source = "Finnhub"
+    elif quote and quote.next_earnings_date:
+        next_date = quote.next_earnings_date
+        eps_est = quote.eps_estimate
+        source = "TradingView"
+
+    if eps_est is None:
+        if finnhub_earnings and finnhub_earnings.eps_estimate is not None:
+            eps_est = finnhub_earnings.eps_estimate
+        elif quote and quote.eps_estimate is not None:
+            eps_est = quote.eps_estimate
+
+    days_left: Optional[int] = None
+    if next_date:
+        try:
+            parsed = date.fromisoformat(next_date[:10])
+            days_left = (parsed - ref_today).days
+        except ValueError:
+            days_left = None
+
+    return next_date, eps_est, days_left, source
+
+
+def _matches_ema_position(quote: Optional[MarketQuote], mode: str) -> bool:
+    if mode == "Todas":
+        return True
+    if quote is None or quote.price is None:
+        return False
+    p = quote.price
+    if mode == "Sobre EMA20":
+        return quote.ema_20 is not None and p >= quote.ema_20
+    if mode == "Sobre EMA50":
+        return quote.ema_50 is not None and p >= quote.ema_50
+    if mode == "Sobre EMA200":
+        return quote.ema_200 is not None and p >= quote.ema_200
+    if mode == "Bajo EMA200":
+        return quote.ema_200 is not None and p < quote.ema_200
+    if mode == "Alineación Alcista (20>50>200)":
+        return bool(
+            quote.ema_20 and quote.ema_50 and quote.ema_200
+            and p > quote.ema_20 > quote.ema_50 > quote.ema_200
+        )
+    if mode == "Alineación Bajista (20<50<200)":
+        return bool(
+            quote.ema_20 and quote.ema_50 and quote.ema_200
+            and p < quote.ema_20 < quote.ema_50 < quote.ema_200
+        )
+    return True
+
+
 def _matches_numeric_bounds(
     value: Optional[float],
     min_val: Optional[float] = None,
@@ -174,6 +243,7 @@ def screen_stocks(
 
         # 5. Quantitative filters on underlying stock
         stock_quote = quotes.get(entry.ticker)
+        stock_earnings = earnings_lookup.get(entry.ticker)
         if not _matches_numeric_bounds(
             stock_quote.price if stock_quote else None,
             active_filters.min_price,
@@ -212,6 +282,20 @@ def screen_stocks(
                 continue
         if not _matches_numeric_bounds(rsi_val, active_filters.min_rsi, active_filters.max_rsi):
             continue
+
+        # 5c. EMA trend position, 52W drawdown, and upcoming earnings filters
+        if not _matches_ema_position(stock_quote, active_filters.ema_position):
+            continue
+        if not _matches_numeric_bounds(
+            stock_quote.drawdown_52w_pct if stock_quote else None,
+            active_filters.min_drawdown_52w_pct,
+            active_filters.max_drawdown_52w_pct,
+        ):
+            continue
+        if active_filters.earnings_within_days is not None:
+            _, _, days_left, _ = resolve_earnings_info(stock_quote, stock_earnings)
+            if days_left is None or days_left < 0 or days_left > active_filters.earnings_within_days:
+                continue
 
         # 6. Enrich & filter linked ETFs
         enriched_etfs: list[EnrichedETF] = []
@@ -397,7 +481,7 @@ def _describe_rsi_confluence(q: Optional[MarketQuote]) -> str:
 
 def results_to_dataframe(
     results: list[ScreenerStockResult],
-    include_earnings: bool = False,
+    include_earnings: bool = True,
     rsi_timeframe: str = "1D",
 ) -> pd.DataFrame:
     """Convert filtered stock results into a tabular pandas DataFrame for display or export."""
@@ -406,6 +490,16 @@ def results_to_dataframe(
     for item in results:
         q = item.quote
         e = item.earnings
+        earn_date, eps_est, days_left, _ = resolve_earnings_info(q, e)
+        if earn_date:
+            earn_display = (
+                f"{earn_date} ({days_left}d)"
+                if (days_left is not None and days_left >= 0)
+                else earn_date
+            )
+        else:
+            earn_display = "—"
+
         row = {
             "Ticker": item.entry.ticker,
             "Empresa": item.entry.name,
@@ -417,6 +511,10 @@ def results_to_dataframe(
             "Pre-Market (%)": q.premarket_change_pct if q else None,
             "RVOL": q.rvol if q else None,
             rsi_col: round(q.get_rsi(rsi_timeframe), 1) if (q and q.get_rsi(rsi_timeframe) is not None) else None,
+            "Dist. EMA20 (%)": q.dist_ema20_pct if q else None,
+            "Dist. EMA50 (%)": q.dist_ema50_pct if q else None,
+            "Dist. EMA200 (%)": q.dist_ema200_pct if q else None,
+            "Drawdown 52W (%)": q.drawdown_52w_pct if q else None,
             "Vol. Monetario": q.effective_dollar_volume if q else None,
             "1W (%)": q.perf_1w if q else None,
             "1M (%)": q.perf_1m if q else None,
@@ -425,8 +523,8 @@ def results_to_dataframe(
             "Plataformas": ", ".join(item.entry.tradable_on),
         }
         if include_earnings:
-            row["Próximo Earnings"] = e.next_earnings_date if (e and e.next_earnings_date) else "—"
-            row["EPS Est."] = e.eps_estimate if (e and e.eps_estimate is not None) else None
+            row["Próximo Earnings"] = earn_display
+            row["EPS Est."] = round(eps_est, 2) if eps_est is not None else None
         rows.append(row)
 
     return pd.DataFrame(rows)
@@ -489,6 +587,9 @@ def etfs_to_dataframe(stock_result: ScreenerStockResult, rsi_timeframe: str = "1
                 "Pre-Market (%)": q.premarket_change_pct if q else None,
                 "RVOL": q.rvol if q else None,
                 rsi_col: round(rsi_val, 1) if rsi_val is not None else None,
+                "Dist. EMA50 (%)": q.dist_ema50_pct if q else None,
+                "Dist. EMA200 (%)": q.dist_ema200_pct if q else None,
+                "Drawdown 52W (%)": q.drawdown_52w_pct if q else None,
                 "Vol. Promedio": q.avg_volume if q else None,
                 "Vol. Monetario": q.effective_dollar_volume if q else None,
                 "1W (%)": q.perf_1w if q else None,

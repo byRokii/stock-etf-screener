@@ -269,11 +269,14 @@ def main() -> None:
     rsi_tf = filters.rsi_timeframe
     rsi_col = f"RSI ({rsi_tf})"
 
-    # Helpful one-time hint when upgrading from an older SQLite cache before RSI existed
-    if quotes and not any(q.rsi_1d is not None for q in quotes.values()):
+    # Helpful one-time hint when upgrading from an older SQLite cache
+    if quotes and (
+        not any(q.rsi_1d is not None for q in quotes.values())
+        or not any(q.ema_50 is not None for q in quotes.values())
+    ):
         st.info(
-            "Se activó el monitor de **RSI(14) Multi-TF (1H / 4H / 1D / 1W)**. "
-            "Haz clic en **Actualizar** (arriba a la derecha) para poblar los valores de RSI en tu caché local."
+            "Nuevos datos disponibles (**RSI Multi-TF**, **Distancia a EMAs**, **Drawdown 52W** y **Earnings**). "
+            "Haz clic en **Actualizar** (arriba a la derecha) para poblar tu caché local."
         )
 
     tab_screener, tab_rsi, tab_settings = st.tabs(
@@ -282,7 +285,6 @@ def main() -> None:
 
     with tab_screener:
         kpis = compute_kpis(results)
-        has_finnhub_data = bool(earnings_map)
 
         # KPI Cards Row
         k1, k2, k3, k4, k5 = st.columns(5)
@@ -324,7 +326,7 @@ def main() -> None:
         with exp_left:
             st.markdown("#### Acciones Subyacentes (Selecciona una fila para ver sus ETFs)")
         with exp_c1:
-            csv_data = export_to_csv(results, include_earnings=has_finnhub_data)
+            csv_data = export_to_csv(results, include_earnings=True)
             st.download_button(
                 "Descargar CSV",
                 data=csv_data.encode("utf-8"),
@@ -337,7 +339,7 @@ def main() -> None:
             md_data = export_to_markdown(
                 results,
                 last_updated=meta.get("last_market_refresh_at"),
-                include_earnings=has_finnhub_data,
+                include_earnings=True,
                 rsi_timeframe=rsi_tf,
             )
             st.download_button(
@@ -360,7 +362,7 @@ def main() -> None:
         else:
             df = results_to_dataframe(
                 results,
-                include_earnings=has_finnhub_data,
+                include_earnings=True,
                 rsi_timeframe=rsi_tf,
             )
 
@@ -375,16 +377,19 @@ def main() -> None:
                 "Pre-Market (%)": st.column_config.NumberColumn("Pre-Mkt %", format="%+.2f%%"),
                 "RVOL": st.column_config.NumberColumn("RVOL", format="%.2fx"),
                 rsi_col: st.column_config.NumberColumn(rsi_col, format="%.1f", width="small"),
+                "Dist. EMA20 (%)": st.column_config.NumberColumn("Δ EMA20", format="%+.1f%%", width="small"),
+                "Dist. EMA50 (%)": st.column_config.NumberColumn("Δ EMA50", format="%+.1f%%", width="small"),
+                "Dist. EMA200 (%)": st.column_config.NumberColumn("Δ EMA200", format="%+.1f%%", width="small"),
+                "Drawdown 52W (%)": st.column_config.NumberColumn("DD 52W", format="%.1f%%", width="small"),
                 "Vol. Monetario": st.column_config.NumberColumn("Vol. Monetario", format="%,.0f"),
                 "1W (%)": st.column_config.NumberColumn("1W %", format="%+.2f%%"),
                 "1M (%)": st.column_config.NumberColumn("1M %", format="%+.2f%%"),
                 "ETFs": st.column_config.NumberColumn("ETFs", format="%d", width="small"),
                 "ETFs Líquidos": st.column_config.TextColumn("Líquidos", width="small"),
                 "Plataformas": st.column_config.TextColumn("Plataformas", width="medium"),
+                "Próximo Earnings": st.column_config.TextColumn("Earnings", width="medium"),
+                "EPS Est.": st.column_config.NumberColumn("EPS Est.", format="%.2f", width="small"),
             }
-            if has_finnhub_data:
-                col_config["Próximo Earnings"] = st.column_config.TextColumn("Earnings")
-                col_config["EPS Est."] = st.column_config.NumberColumn("EPS Est.", format="$%.2f")
 
             event = st.dataframe(
                 df,

@@ -9,7 +9,7 @@ import pandas as pd
 import streamlit as st
 
 from core.models import EnrichedETF, ScreenerStockResult
-from core.screener import etfs_to_dataframe
+from core.screener import etfs_to_dataframe, resolve_earnings_info
 
 
 def _fmt_pct(val: Optional[float]) -> str:
@@ -355,9 +355,81 @@ def render_detail_panel(stock_result: ScreenerStockResult, rsi_timeframe: str = 
         ]
     )
     st.markdown(
-        f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0 14px 0;">'
+        f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0 8px 0;">'
         f'<span style="font-size:12px;color:#94A3B8;font-weight:700;margin-right:2px;">RSI(14) Multi-TF:</span>'
         f"{rsi_pills}</div>",
+        unsafe_allow_html=True,
+    )
+
+    # Compact EMAs, 52W High Drawdown & Next Earnings strip
+    def _ema_pill(label: str, ema_val: Optional[float], dist_pct: Optional[float]) -> str:
+        if ema_val is None or dist_pct is None:
+            return (
+                f'<span style="display:inline-flex;align-items:center;gap:6px;background:#131926;'
+                f'border:1px solid #1E293B;border-radius:8px;padding:5px 10px;font-size:12px;color:#64748B;">'
+                f'<strong>{label}</strong> <span>N/D</span></span>'
+            )
+        color = "#00E676" if dist_pct >= 0 else "#FF5252"
+        return (
+            f'<span style="display:inline-flex;align-items:center;gap:6px;background:#131926;'
+            f'border:1px solid #1E293B;border-radius:8px;padding:5px 10px;font-size:12px;">'
+            f'<span style="color:#94A3B8;font-weight:600;">{label}</span>'
+            f'<span style="color:#CBD5E1;">{_fmt_price(ema_val, stock_ccy)}</span>'
+            f'<strong style="color:{color};">{dist_pct:+.1f}%</strong>'
+            f"</span>"
+        )
+
+    dd_val = q.drawdown_52w_pct if q else None
+    high_52 = q.high_52w if q else None
+    if dd_val is not None and high_52 is not None:
+        dd_color = "#FF5252" if dd_val <= -25.0 else ("#FBBF24" if dd_val <= -10.0 else "#00E676")
+        dd_pill = (
+            f'<span style="display:inline-flex;align-items:center;gap:6px;background:#131926;'
+            f'border:1px solid #1E293B;border-radius:8px;padding:5px 10px;font-size:12px;">'
+            f'<span style="color:#94A3B8;font-weight:600;">Máx 52W</span>'
+            f'<span style="color:#CBD5E1;">{_fmt_price(high_52, stock_ccy)}</span>'
+            f'<strong style="color:{dd_color};">{dd_val:.1f}%</strong>'
+            f"</span>"
+        )
+    else:
+        dd_pill = (
+            '<span style="display:inline-flex;align-items:center;gap:6px;background:#131926;'
+            'border:1px solid #1E293B;border-radius:8px;padding:5px 10px;font-size:12px;color:#64748B;">'
+            "<strong>Máx 52W</strong> <span>N/D</span></span>"
+        )
+
+    earn_date, eps_est, days_left, earn_src = resolve_earnings_info(q, earnings)
+    if earn_date:
+        days_badge = f" ({days_left}d)" if (days_left is not None and days_left >= 0) else ""
+        eps_txt = f" · EPS est. {_fmt_price(eps_est, stock_ccy)}" if eps_est is not None else ""
+        urgent = days_left is not None and 0 <= days_left <= 14
+        e_border = "rgba(251,191,36,0.45)" if urgent else "#1E293B"
+        e_bg = "rgba(251,191,36,0.10)" if urgent else "#131926"
+        e_color = "#FBBF24" if urgent else "#60A5FA"
+        earn_pill = (
+            f'<span style="display:inline-flex;align-items:center;gap:6px;background:{e_bg};'
+            f'border:1px solid {e_border};border-radius:8px;padding:5px 10px;font-size:12px;">'
+            f'<span style="color:#94A3B8;font-weight:600;">Earnings ({earn_src})</span>'
+            f'<strong style="color:{e_color};">{earn_date}{days_badge}</strong>'
+            f'<span style="color:#CBD5E1;">{eps_txt}</span>'
+            f"</span>"
+        )
+    else:
+        earn_pill = ""
+
+    tech_pills = "".join(
+        [
+            _ema_pill("EMA20", q.ema_20 if q else None, q.dist_ema20_pct if q else None),
+            _ema_pill("EMA50", q.ema_50 if q else None, q.dist_ema50_pct if q else None),
+            _ema_pill("EMA200", q.ema_200 if q else None, q.dist_ema200_pct if q else None),
+            dd_pill,
+            earn_pill,
+        ]
+    )
+    st.markdown(
+        f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 14px 0;">'
+        f'<span style="font-size:12px;color:#94A3B8;font-weight:700;margin-right:2px;">Tendencia y Niveles:</span>'
+        f"{tech_pills}</div>",
         unsafe_allow_html=True,
     )
 
@@ -420,6 +492,9 @@ def render_detail_panel(stock_result: ScreenerStockResult, rsi_timeframe: str = 
             "Pre-Market (%)": st.column_config.NumberColumn(format="%+.2f%%"),
             "RVOL": st.column_config.NumberColumn(format="%.2fx"),
             rsi_col: st.column_config.NumberColumn(rsi_col, format="%.1f", width="small"),
+            "Dist. EMA50 (%)": st.column_config.NumberColumn("Δ EMA50", format="%+.1f%%", width="small"),
+            "Dist. EMA200 (%)": st.column_config.NumberColumn("Δ EMA200", format="%+.1f%%", width="small"),
+            "Drawdown 52W (%)": st.column_config.NumberColumn("DD 52W", format="%.1f%%", width="small"),
             "Vol. Promedio": st.column_config.NumberColumn(format="%,.0f"),
             "Vol. Monetario": st.column_config.NumberColumn("Vol. Monetario", format="%,.0f"),
             "1W (%)": st.column_config.NumberColumn(format="%+.2f%%"),

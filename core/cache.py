@@ -56,6 +56,13 @@ class MarketCache:
                     rsi_4h REAL,
                     rsi_1d REAL,
                     rsi_1w REAL,
+                    ema_20 REAL,
+                    ema_50 REAL,
+                    ema_200 REAL,
+                    high_52w REAL,
+                    low_52w REAL,
+                    next_earnings_date TEXT,
+                    eps_estimate REAL,
                     updated_at TEXT NOT NULL
                 );
 
@@ -102,6 +109,13 @@ class MarketCache:
             "rsi_4h": "REAL",
             "rsi_1d": "REAL",
             "rsi_1w": "REAL",
+            "ema_20": "REAL",
+            "ema_50": "REAL",
+            "ema_200": "REAL",
+            "high_52w": "REAL",
+            "low_52w": "REAL",
+            "next_earnings_date": "TEXT",
+            "eps_estimate": "REAL",
         }
         for col, col_type in migrations.items():
             if col not in existing_cols:
@@ -122,8 +136,10 @@ class MarketCache:
                         premarket_change_pct, volume, avg_volume, dollar_volume,
                         avg_dollar_volume, rvol, beta, volatility_d,
                         perf_1d, perf_1w, perf_1m,
-                        rsi_1h, rsi_4h, rsi_1d, rsi_1w, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        rsi_1h, rsi_4h, rsi_1d, rsi_1w,
+                        ema_20, ema_50, ema_200, high_52w, low_52w,
+                        next_earnings_date, eps_estimate, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(symbol) DO UPDATE SET
                         asset_kind = excluded.asset_kind,
                         name = excluded.name,
@@ -146,6 +162,13 @@ class MarketCache:
                         rsi_4h = excluded.rsi_4h,
                         rsi_1d = excluded.rsi_1d,
                         rsi_1w = excluded.rsi_1w,
+                        ema_20 = excluded.ema_20,
+                        ema_50 = excluded.ema_50,
+                        ema_200 = excluded.ema_200,
+                        high_52w = excluded.high_52w,
+                        low_52w = excluded.low_52w,
+                        next_earnings_date = excluded.next_earnings_date,
+                        eps_estimate = excluded.eps_estimate,
                         updated_at = excluded.updated_at
                     """,
                     (
@@ -171,6 +194,13 @@ class MarketCache:
                         q.rsi_4h,
                         q.rsi_1d,
                         q.rsi_1w,
+                        q.ema_20,
+                        q.ema_50,
+                        q.ema_200,
+                        q.high_52w,
+                        q.low_52w,
+                        q.next_earnings_date,
+                        q.eps_estimate,
                         ts,
                     ),
                 )
@@ -243,6 +273,13 @@ class MarketCache:
                 rsi_4h=row["rsi_4h"],
                 rsi_1d=row["rsi_1d"],
                 rsi_1w=row["rsi_1w"],
+                ema_20=row["ema_20"],
+                ema_50=row["ema_50"],
+                ema_200=row["ema_200"],
+                high_52w=row["high_52w"],
+                low_52w=row["low_52w"],
+                next_earnings_date=row["next_earnings_date"],
+                eps_estimate=row["eps_estimate"],
                 updated_at=row["updated_at"],
             )
             result[quote.symbol] = quote

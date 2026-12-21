@@ -45,6 +45,13 @@ TV_COLUMNS = [
     "RSI|240",
     "RSI",
     "RSI|1W",
+    "EMA20",
+    "EMA50",
+    "EMA200",
+    "price_52_week_high",
+    "price_52_week_low",
+    "earnings_release_next_date",
+    "earnings_per_share_forecast_next_fq",
 ]
 
 _PRIMARY_EXCHANGES = {
@@ -72,6 +79,17 @@ def _to_float(value: object) -> Optional[float]:
             return None
         return num
     except (TypeError, ValueError):
+        return None
+
+
+def _epoch_to_iso_date(value: object) -> Optional[str]:
+    """Convert TradingView epoch timestamp (seconds) into YYYY-MM-DD."""
+    ts = _to_float(value)
+    if ts is None or ts <= 0:
+        return None
+    try:
+        return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+    except (OverflowError, OSError, ValueError):
         return None
 
 
@@ -225,6 +243,13 @@ class TradingViewFetcher:
                     rsi_4h=_to_float(row.get("RSI|240")),
                     rsi_1d=_to_float(row.get("RSI")),
                     rsi_1w=_to_float(row.get("RSI|1W")),
+                    ema_20=_to_float(row.get("EMA20")),
+                    ema_50=_to_float(row.get("EMA50")),
+                    ema_200=_to_float(row.get("EMA200")),
+                    high_52w=_to_float(row.get("price_52_week_high")),
+                    low_52w=_to_float(row.get("price_52_week_low")),
+                    next_earnings_date=_epoch_to_iso_date(row.get("earnings_release_next_date")),
+                    eps_estimate=_to_float(row.get("earnings_per_share_forecast_next_fq")),
                     updated_at=now,
                 )
 

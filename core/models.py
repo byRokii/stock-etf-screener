@@ -187,6 +187,13 @@ class MarketQuote(BaseModel):
     rsi_4h: Optional[float] = None
     rsi_1d: Optional[float] = None
     rsi_1w: Optional[float] = None
+    ema_20: Optional[float] = None
+    ema_50: Optional[float] = None
+    ema_200: Optional[float] = None
+    high_52w: Optional[float] = None
+    low_52w: Optional[float] = None
+    next_earnings_date: Optional[str] = None
+    eps_estimate: Optional[float] = None
     updated_at: Optional[str] = None
 
     @field_validator("symbol")
@@ -204,6 +211,50 @@ class MarketQuote(BaseModel):
             "1W": self.rsi_1w,
         }
         return mapping.get(tf, self.rsi_1d)
+
+    def _pct_distance(self, reference: Optional[float]) -> Optional[float]:
+        if self.price is None or reference is None or reference <= 0:
+            return None
+        return round(((self.price - reference) / reference) * 100.0, 2)
+
+    @property
+    def dist_ema20_pct(self) -> Optional[float]:
+        """Percentage distance of current price from EMA20."""
+        return self._pct_distance(self.ema_20)
+
+    @property
+    def dist_ema50_pct(self) -> Optional[float]:
+        """Percentage distance of current price from EMA50."""
+        return self._pct_distance(self.ema_50)
+
+    @property
+    def dist_ema200_pct(self) -> Optional[float]:
+        """Percentage distance of current price from EMA200."""
+        return self._pct_distance(self.ema_200)
+
+    @property
+    def drawdown_52w_pct(self) -> Optional[float]:
+        """Percentage drawdown from 52-week high (<= 0.0 when below peak)."""
+        dist = self._pct_distance(self.high_52w)
+        if dist is None:
+            return None
+        return min(dist, 0.0)
+
+    @property
+    def ema_trend_label(self) -> str:
+        """Compact summary of price position relative to EMA20/50/200."""
+        if self.price is None:
+            return "N/D"
+        if self.ema_20 and self.ema_50 and self.ema_200:
+            if self.price > self.ema_20 > self.ema_50 > self.ema_200:
+                return "Alcista (P>20>50>200)"
+            if self.price < self.ema_20 < self.ema_50 < self.ema_200:
+                return "Bajista (P<20<50<200)"
+        if self.ema_200:
+            return "Sobre EMA200" if self.price >= self.ema_200 else "Bajo EMA200"
+        if self.ema_50:
+            return "Sobre EMA50" if self.price >= self.ema_50 else "Bajo EMA50"
+        return "N/D"
 
     @property
     def effective_dollar_volume(self) -> Optional[float]:
@@ -288,6 +339,18 @@ class ScreenerFilters(BaseModel):
     rsi_zone: Literal["Todas", "Sobreventa (<=30)", "Neutral (30-70)", "Sobrecompra (>=70)"] = "Todas"
     min_rsi: Optional[float] = None
     max_rsi: Optional[float] = None
+    ema_position: Literal[
+        "Todas",
+        "Sobre EMA20",
+        "Sobre EMA50",
+        "Sobre EMA200",
+        "Bajo EMA200",
+        "Alineación Alcista (20>50>200)",
+        "Alineación Bajista (20<50<200)",
+    ] = "Todas"
+    min_drawdown_52w_pct: Optional[float] = None
+    max_drawdown_52w_pct: Optional[float] = None
+    earnings_within_days: Optional[int] = None
     min_etf_avg_volume: float = Field(default=0.0, ge=0.0)
     min_etf_dollar_volume: float = Field(default=0.0, ge=0.0)
     hide_illiquid_etfs: bool = False

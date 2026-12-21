@@ -7,7 +7,7 @@ import io
 from typing import Optional
 
 from core.models import ScreenerStockResult
-from core.screener import compute_kpis
+from core.screener import compute_kpis, resolve_earnings_info
 
 
 def _fmt_price(val: Optional[float]) -> str:
@@ -38,7 +38,7 @@ def _fmt_rvol(val: Optional[float]) -> str:
     return f"{val:.2f}x" if val is not None else "N/D"
 
 
-def export_to_csv(results: list[ScreenerStockResult], include_earnings: bool = False) -> str:
+def export_to_csv(results: list[ScreenerStockResult], include_earnings: bool = True) -> str:
     """Export filtered underlying stocks and linked ETF summaries to UTF-8 CSV string."""
     output = io.StringIO()
     fieldnames = [
@@ -56,6 +56,11 @@ def export_to_csv(results: list[ScreenerStockResult], include_earnings: bool = F
         "rsi_4h",
         "rsi_1d",
         "rsi_1w",
+        "dist_ema20_pct",
+        "dist_ema50_pct",
+        "dist_ema200_pct",
+        "high_52w",
+        "drawdown_52w_pct",
         "dollar_volume",
         "perf_1w",
         "perf_1m",
@@ -72,6 +77,7 @@ def export_to_csv(results: list[ScreenerStockResult], include_earnings: bool = F
     for item in results:
         q = item.quote
         e = item.earnings
+        earn_date, eps_est, _, _ = resolve_earnings_info(q, e)
         etf_parts = []
         for etf in item.etfs:
             d = etf.definition
@@ -97,6 +103,11 @@ def export_to_csv(results: list[ScreenerStockResult], include_earnings: bool = F
             "rsi_4h": round(q.rsi_4h, 1) if (q and q.rsi_4h is not None) else "",
             "rsi_1d": round(q.rsi_1d, 1) if (q and q.rsi_1d is not None) else "",
             "rsi_1w": round(q.rsi_1w, 1) if (q and q.rsi_1w is not None) else "",
+            "dist_ema20_pct": q.dist_ema20_pct if (q and q.dist_ema20_pct is not None) else "",
+            "dist_ema50_pct": q.dist_ema50_pct if (q and q.dist_ema50_pct is not None) else "",
+            "dist_ema200_pct": q.dist_ema200_pct if (q and q.dist_ema200_pct is not None) else "",
+            "high_52w": round(q.high_52w, 4) if (q and q.high_52w is not None) else "",
+            "drawdown_52w_pct": q.drawdown_52w_pct if (q and q.drawdown_52w_pct is not None) else "",
             "dollar_volume": (
                 round(q.effective_dollar_volume, 2)
                 if (q and q.effective_dollar_volume is not None)
@@ -109,10 +120,8 @@ def export_to_csv(results: list[ScreenerStockResult], include_earnings: bool = F
             "linked_etfs_summary": "; ".join(etf_parts),
         }
         if include_earnings:
-            row["next_earnings_date"] = e.next_earnings_date if (e and e.next_earnings_date) else ""
-            row["eps_estimate"] = (
-                round(e.eps_estimate, 4) if (e and e.eps_estimate is not None) else ""
-            )
+            row["next_earnings_date"] = earn_date or ""
+            row["eps_estimate"] = round(eps_est, 4) if eps_est is not None else ""
 
         writer.writerow(row)
 
@@ -122,7 +131,7 @@ def export_to_csv(results: list[ScreenerStockResult], include_earnings: bool = F
 def export_to_markdown(
     results: list[ScreenerStockResult],
     last_updated: Optional[str] = None,
-    include_earnings: bool = False,
+    include_earnings: bool = True,
     rsi_timeframe: str = "1D",
 ) -> str:
     """Export filtered results as a clean Markdown summary ready for trading communities."""
@@ -149,10 +158,10 @@ def export_to_markdown(
         "Sub-segmento",
         "Precio",
         "1D %",
-        "Pre-Mkt",
         "RVOL",
         f"RSI {rsi_timeframe}",
-        "Dollar Vol",
+        "Dist. EMA200",
+        "DD 52W",
         "ETFs Vinculados",
     ]
     if include_earnings:
@@ -163,6 +172,7 @@ def export_to_markdown(
     for item in results:
         q = item.quote
         e = item.earnings
+        earn_date, eps_est, _, _ = resolve_earnings_info(q, e)
         etf_badges: list[str] = []
         for etf in item.etfs:
             d = etf.definition
@@ -180,16 +190,16 @@ def export_to_markdown(
             item.entry.sub_segment or "—",
             _fmt_price(q.price if q else None),
             _fmt_pct(q.change_pct if q else None),
-            _fmt_pct(q.premarket_change_pct if q else None),
             _fmt_rvol(q.rvol if q else None),
             rsi_str,
-            _fmt_compact_dollars(q.effective_dollar_volume if q else None),
+            _fmt_pct(q.dist_ema200_pct if q else None),
+            _fmt_pct(q.drawdown_52w_pct if q else None),
             "<br>".join(etf_badges) if etf_badges else "—",
         ]
         if include_earnings:
-            earn_str = e.next_earnings_date if (e and e.next_earnings_date) else "—"
-            if e and e.eps_estimate is not None:
-                earn_str += f" (EPS {e.eps_estimate:.2f})"
+            earn_str = earn_date or "—"
+            if eps_est is not None:
+                earn_str += f" (EPS {eps_est:.2f})"
             row_cells.append(earn_str)
 
         lines.append("| " + " | ".join(row_cells) + " |")

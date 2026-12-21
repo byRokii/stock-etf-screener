@@ -34,6 +34,10 @@ def _reset_filter_state(settings: UserSettings) -> None:
     st.session_state["flt_use_rsi_range"] = False
     st.session_state["flt_min_rsi"] = 0.0
     st.session_state["flt_max_rsi"] = 100.0
+    st.session_state["flt_ema_pos"] = "Todas"
+    st.session_state["flt_use_dd52"] = False
+    st.session_state["flt_dd52_range"] = (-90.0, 0.0)
+    st.session_state["flt_earnings_win"] = "Todos"
     st.session_state["flt_min_etf_avg_vol"] = int(settings.default_min_etf_avg_volume)
     st.session_state["flt_min_etf_dvol_m"] = round(
         settings.default_min_etf_dollar_volume / 1_000_000.0, 2
@@ -224,6 +228,47 @@ def render_sidebar(
                 )
 
         st.divider()
+        st.markdown("#### EMAs, Drawdown 52W y Earnings")
+        ema_position = st.radio(
+            "Posición respecto a EMAs",
+            options=[
+                "Todas",
+                "Sobre EMA20",
+                "Sobre EMA50",
+                "Sobre EMA200",
+                "Bajo EMA200",
+                "Alineación Alcista (20>50>200)",
+                "Alineación Bajista (20<50<200)",
+            ],
+            key="flt_ema_pos",
+        )
+
+        use_dd52 = st.checkbox(
+            "Filtrar Drawdown desde máx. 52W (%)",
+            key="flt_use_dd52",
+            help="Ej. -50% a -15% muestra acciones que han corregido entre 15% y 50% desde su máximo anual.",
+        )
+        min_dd52 = None
+        max_dd52 = None
+        if use_dd52:
+            dd_low, dd_high = st.slider(
+                "Rango Drawdown 52W (%)",
+                min_value=-95.0,
+                max_value=0.0,
+                step=1.0,
+                key="flt_dd52_range",
+            )
+            min_dd52, max_dd52 = float(dd_low), float(dd_high)
+
+        earnings_win_picked = st.segmented_control(
+            "Próximo Earnings",
+            options=["Todos", "≤ 7d", "≤ 14d", "≤ 30d"],
+            key="flt_earnings_win",
+        )
+        earnings_days_map = {"≤ 7d": 7, "≤ 14d": 14, "≤ 30d": 30}
+        earnings_within_days = earnings_days_map.get(earnings_win_picked or "Todos")
+
+        st.divider()
         if st.button("Restablecer filtros", width="stretch"):
             _reset_filter_state(settings)
             st.rerun()
@@ -248,6 +293,10 @@ def render_sidebar(
         rsi_zone=rsi_zone,  # type: ignore[arg-type]
         min_rsi=min_rsi,
         max_rsi=max_rsi,
+        ema_position=ema_position,  # type: ignore[arg-type]
+        min_drawdown_52w_pct=min_dd52,
+        max_drawdown_52w_pct=max_dd52,
+        earnings_within_days=earnings_within_days,
         min_etf_avg_volume=float(min_etf_avg_vol),
         min_etf_dollar_volume=float(min_etf_dvol_m) * 1_000_000.0,
         hide_illiquid_etfs=hide_illiquid,
