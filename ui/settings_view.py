@@ -326,12 +326,16 @@ def render_settings_view(
             assert uploaded_zip is not None
             with st.spinner("Aplicando actualización de forma segura..."):
                 upd_res = apply_update_from_zip_bytes(uploaded_zip.getvalue())
-            if upd_res.success:
-                st.success(upd_res.message)
-                with st.expander(f"Ver archivos actualizados ({len(upd_res.updated_files)})"):
-                    st.code("\n".join(upd_res.updated_files), language="text")
+            st.session_state["last_app_update_result"] = upd_res
+
+        last_upd = st.session_state.get("last_app_update_result")
+        if last_upd is not None:
+            if last_upd.success:
+                st.success(last_upd.message)
+                with st.expander(f"Ver archivos actualizados ({len(last_upd.updated_files)})"):
+                    st.code("\n".join(last_upd.updated_files), language="text")
             else:
-                st.error(upd_res.message)
+                st.error(last_upd.message)
 
     with upd_gh_tab:
         st.caption(
@@ -397,6 +401,7 @@ def render_settings_view(
                         branch=upd_branch.strip() or "main",
                         github_token=upd_token.strip(),
                     )
+                st.session_state["last_app_update_result"] = upd_res
                 if upd_res.success:
                     st.success(upd_res.message)
                 else:

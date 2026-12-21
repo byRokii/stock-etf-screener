@@ -168,6 +168,7 @@ def apply_update_from_zip_bytes(
             )
 
         updated: list[str] = []
+        locked_files: list[str] = []
         for info, rel_name in candidates:
             target_path = (dest_root / rel_name).resolve()
             # Guard against Zip Slip traversal
@@ -178,7 +179,11 @@ def apply_update_from_zip_bytes(
                 continue
 
             target_path.parent.mkdir(parents=True, exist_ok=True)
-            target_path.write_bytes(zf.read(info))
+            try:
+                target_path.write_bytes(zf.read(info))
+            except OSError:
+                locked_files.append(rel_name)
+                continue
 
             if rel_name.endswith((".command", ".sh")) and os.name != "nt":
                 current_mode = target_path.stat().st_mode
@@ -186,16 +191,31 @@ def apply_update_from_zip_bytes(
 
             updated.append(rel_name)
 
+    if not updated and locked_files:
+        return UpdateResult(
+            success=False,
+            message=(
+                "Windows bloqueó la escritura de los archivos mientras la app estaba abierta "
+                f"({', '.join(locked_files[:5])}). Cierra el dashboard y arrastra el ZIP sobre "
+                "scripts\\Actualizar_desde_ZIP.bat."
+            ),
+            skipped_files=sorted(skipped + locked_files),
+        )
+
     new_version = get_app_version(dest_root)
+    locked_note = (
+        f" (Omitidos por estar en uso: {', '.join(locked_files)})." if locked_files else ""
+    )
     return UpdateResult(
         success=True,
         message=(
             f"Actualización aplicada correctamente ({len(updated)} archivos actualizados, "
-            f"versión {new_version}). Tu carpeta config/ y tu caché SQLite se conservaron intactas. "
-            "Cierra y vuelve a abrir el lanzador para cargar la nueva versión."
+            f"versión v{new_version}).{locked_note} Tu carpeta config/ y tu caché SQLite se "
+            "conservaron intactas. Cierra la ventana del lanzador y vuelve a abrir "
+            "Iniciar_Screener.bat para cargar la nueva versión."
         ),
         updated_files=sorted(updated),
-        skipped_files=sorted(skipped),
+        skipped_files=sorted(skipped + locked_files),
         new_version=new_version,
     )
 

@@ -1252,7 +1252,7 @@ wheels = [
 
 [[package]]
 name = "stock-etf-screener"
-version = "1.4.3"
+version = "1.4.4"
 source = { virtual = "." }
 dependencies = [
     { name = "altair" },
