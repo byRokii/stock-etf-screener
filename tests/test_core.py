@@ -552,3 +552,22 @@ def test_relational_v12_catalog_adapter() -> None:
     assert damd.type == "Single-Stock"
 
 
+def test_user_settings_auto_refresh_seconds_and_legacy_fallback(tmp_path: Path) -> None:
+    """Verify sub-minute auto_refresh_seconds, legacy minutes fallback, and JSON persistence."""
+    assert UserSettings().effective_auto_refresh_seconds == 0
+
+    # Legacy settings file containing only auto_refresh_minutes
+    legacy = UserSettings(auto_refresh_minutes=15)
+    assert legacy.effective_auto_refresh_seconds == 900
+
+    # Sub-minute auto_refresh_seconds takes precedence
+    fast = UserSettings(auto_refresh_seconds=30, auto_refresh_minutes=0)
+    assert fast.effective_auto_refresh_seconds == 30
+
+    # Round-trip save/load via SettingsManager
+    settings_path = tmp_path / "user_settings.json"
+    mgr = SettingsManager(settings_path=settings_path)
+    mgr.save(fast)
+    loaded = mgr.load()
+    assert loaded.auto_refresh_seconds == 30
+    assert loaded.effective_auto_refresh_seconds == 30

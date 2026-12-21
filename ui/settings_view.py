@@ -69,27 +69,48 @@ def render_settings_view(
 
         # 2. Refresh controls
         st.markdown("#### 2. Actualización de Datos de Mercado")
+        st.caption(
+            "Activa el refresco automático en vivo (también disponible arriba en la barra principal). "
+            "Los clics en filtros siempre operan contra caché SQLite sin consumir peticiones."
+        )
         refresh_options = {
-            0: "Desactivado (solo manual)",
-            5: "Cada 5 minutos",
-            15: "Cada 15 minutos",
-            30: "Cada 30 minutos",
+            "Manual": 0,
+            "30s": 30,
+            "1 min": 60,
+            "5 min": 300,
+            "15 min": 900,
         }
-        current_interval = (
-            settings.auto_refresh_minutes if settings.auto_refresh_minutes in refresh_options else 0
-        )
-        selected_interval = st.selectbox(
-            "Intervalo de refresco automático",
+        sec_to_opt = {v: k for k, v in refresh_options.items()}
+        current_sec = settings.effective_auto_refresh_seconds
+        if current_sec in sec_to_opt:
+            current_opt = sec_to_opt[current_sec]
+        elif current_sec > 0:
+            current_opt = "15 min"
+        else:
+            current_opt = "Manual"
+
+        selected_raw = st.segmented_control(
+            "Intervalo de auto-refresco en vivo",
             options=list(refresh_options.keys()),
-            index=list(refresh_options.keys()).index(current_interval),
-            format_func=lambda m: refresh_options[m],
-            key="cfg_auto_refresh",
+            default=current_opt,
+            key="cfg_auto_refresh_sec",
         )
-        if selected_interval != settings.auto_refresh_minutes:
-            updated = settings.model_copy(update={"auto_refresh_minutes": int(selected_interval)})
+        selected_opt = selected_raw or "Manual"
+        selected_sec = refresh_options[selected_opt]
+        if selected_sec != current_sec:
+            updated = settings.model_copy(
+                update={
+                    "auto_refresh_seconds": int(selected_sec),
+                    "auto_refresh_minutes": int(selected_sec // 60) if selected_sec >= 60 else 0,
+                }
+            )
             settings_manager.save(updated)
             st.session_state["user_settings"] = updated
-            st.toast(f"Intervalo actualizado: {refresh_options[selected_interval]}")
+            st.session_state.pop("hdr_auto_refresh_ctrl", None)
+            if selected_raw is None:
+                st.session_state.pop("cfg_auto_refresh_sec", None)
+            st.toast(f"Auto-refresco actualizado: {selected_opt}")
+            st.rerun()
 
         r1, r2 = st.columns(2)
         with r1:

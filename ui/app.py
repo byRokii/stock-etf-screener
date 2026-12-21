@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # Ensure project root is importable when run directly via `streamlit run ui/app.py`
@@ -79,6 +79,21 @@ _CUSTOM_CSS = """
     display: inline-block;
     flex-shrink: 0;
   }
+  .status-dot-pulse {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #00E676;
+    display: inline-block;
+    flex-shrink: 0;
+    box-shadow: 0 0 0 0 rgba(0, 230, 118, 0.7);
+    animation: screener-pulse 2s infinite;
+  }
+  @keyframes screener-pulse {
+    0% { box-shadow: 0 0 0 0 rgba(0, 230, 118, 0.7); }
+    70% { box-shadow: 0 0 0 7px rgba(0, 230, 118, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(0, 230, 118, 0); }
+  }
   .status-dot-cache {
     width: 8px;
     height: 8px;
@@ -89,6 +104,16 @@ _CUSTOM_CSS = """
   }
 </style>
 """
+
+
+_REFRESH_LABEL_TO_SECONDS = {
+    "Manual": 0,
+    "30s": 30,
+    "1m": 60,
+    "5m": 300,
+    "15m": 900,
+}
+_REFRESH_SECONDS_TO_LABEL = {v: k for k, v in _REFRESH_LABEL_TO_SECONDS.items()}
 
 
 def _format_timestamp(iso_ts: str | None) -> str:
@@ -105,18 +130,18 @@ def _format_timestamp(iso_ts: str | None) -> str:
             tz_label = f"UTC{sign}{hrs}" if mins == 0 else f"UTC{sign}{hrs}:{mins:02d}"
         else:
             tz_label = "UTC"
-        return f"{local_dt.strftime('%Y-%m-%d %H:%M')} ({tz_label})"
+        return f"{local_dt.strftime('%Y-%m-%d %H:%M:%S')} ({tz_label})"
     except ValueError:
         return iso_ts
 
 
-def _minutes_since(iso_ts: str | None) -> float | None:
+def _seconds_since(iso_ts: str | None) -> float | None:
     if not iso_ts:
         return None
     try:
         dt = datetime.fromisoformat(iso_ts.replace("Z", "+00:00"))
         delta = datetime.now(timezone.utc) - dt.astimezone(timezone.utc)
-        return delta.total_seconds() / 60.0
+        return delta.total_seconds()
     except ValueError:
         return None
 
@@ -168,17 +193,24 @@ def _bootstrap_state() -> None:
         st.session_state["cache_metadata"] = cache.get_metadata()
 
 
-def _refresh_market_data(include_finnhub: bool = True) -> None:
+def _refresh_market_data(include_finnhub: bool = True, quiet: bool = False) -> None:
     _, _, cache, data_service = _get_services()
     settings = st.session_state["user_settings"]
     entries = st.session_state["catalog_entries"]
 
-    with st.spinner("Actualizando cotizaciones en lote..."):
+    if quiet:
         report = data_service.refresh(
             catalog_entries=entries,
             finnhub_api_key=settings.finnhub_api_key,
-            include_finnhub=include_finnhub and bool(settings.finnhub_api_key.strip()),
+            include_finnhub=False,
         )
+    else:
+        with st.spinner("Actualizando cotizaciones en lote..."):
+            report = data_service.refresh(
+                catalog_entries=entries,
+                finnhub_api_key=settings.finnhub_api_key,
+                include_finnhub=include_finnhub and bool(settings.finnhub_api_key.strip()),
+            )
 
     st.session_state["quotes_cache"] = cache.get_all_quotes()
     st.session_state["earnings_cache"] = cache.get_all_earnings()
@@ -186,12 +218,12 @@ def _refresh_market_data(include_finnhub: bool = True) -> None:
     st.session_state["last_refresh_source"] = "live" if report.success else "cache"
     st.session_state["last_refresh_errors"] = report.errors
 
-    if report.success:
+    if report.success and not quiet:
         msg = f"Actualizados {report.quotes_fetched} activos desde TradingView."
         if report.finnhub_enriched > 0:
             msg += f" Finnhub: {report.finnhub_enriched} acciones."
         st.toast(msg)
-    elif report.errors:
+    elif report.errors and not quiet:
         st.error(" | ".join(report.errors))
 
 
@@ -207,21 +239,25 @@ def _sync_remote_catalog(remote_url: str) -> None:
         st.warning(res.message)
 
 
-def _check_auto_refresh() -> None:
-    settings = st.session_state["user_settings"]
-    interval = settings.auto_refresh_minutes
-    if interval <= 0:
+def _mount_auto_refresh_timer(interval_seconds: int) -> None:
+    """Run a live background timer fragment that refreshes market quotes automatically on screen."""
+    if interval_seconds <= 0:
         return
-    meta = st.session_state.get("cache_metadata", {})
-    elapsed = _minutes_since(meta.get("last_market_refresh_at"))
-    if elapsed is not None and elapsed >= interval:
-        _refresh_market_data(include_finnhub=False)
+
+    @st.fragment(run_every=timedelta(seconds=interval_seconds))
+    def _live_refresh_tick() -> None:
+        meta = st.session_state.get("cache_metadata", {})
+        elapsed = _seconds_since(meta.get("last_market_refresh_at"))
+        if elapsed is not None and elapsed >= max(interval_seconds - 2, 1):
+            _refresh_market_data(include_finnhub=False, quiet=True)
+            st.rerun(scope="app")
+
+    _live_refresh_tick()
 
 
 def main() -> None:
     st.markdown(_CUSTOM_CSS, unsafe_allow_html=True)
     _bootstrap_state()
-    _check_auto_refresh()
 
     settings_mgr, catalog_mgr, _, _ = _get_services()
     settings = st.session_state["user_settings"]
@@ -233,19 +269,65 @@ def main() -> None:
     # Sidebar filters (always instant against local cache)
     filters = render_sidebar(catalog_entries=catalog_entries, settings=settings)
 
-    # Top header bar with data freshness indicator & quick refresh
-    source_mode = st.session_state.get("last_refresh_source", "cache")
-    dot_cls = "status-dot-live" if source_mode == "live" else "status-dot-cache"
-    source_text = "En vivo" if source_mode == "live" else "Caché local"
-    ts_text = _format_timestamp(meta.get("last_market_refresh_at"))
+    # Top header bar with live auto-refresh toggle, freshness badge & manual refresh button
+    active_refresh_sec = settings.effective_auto_refresh_seconds
+    if active_refresh_sec in _REFRESH_SECONDS_TO_LABEL:
+        current_hdr_label = _REFRESH_SECONDS_TO_LABEL[active_refresh_sec]
+    elif active_refresh_sec > 0:
+        current_hdr_label = "15m"
+    else:
+        current_hdr_label = "Manual"
 
-    hdr_left, hdr_status, hdr_btn = st.columns([2.5, 2.0, 0.85], vertical_alignment="center")
+    hdr_left, hdr_auto, hdr_status, hdr_btn = st.columns(
+        [2.0, 1.55, 1.85, 0.8],
+        vertical_alignment="center",
+    )
     with hdr_left:
         st.markdown(
-            '<h2 style="margin:0;padding:0;font-size:1.85rem;font-weight:800;color:#F8FAFC;">'
+            '<h2 style="margin:0;padding:0;font-size:1.75rem;font-weight:800;color:#F8FAFC;">'
             "Stock &amp; ETF Screener</h2>",
             unsafe_allow_html=True,
         )
+    with hdr_auto:
+        picked_raw = st.segmented_control(
+            "Auto-refresco",
+            options=list(_REFRESH_LABEL_TO_SECONDS.keys()),
+            default=current_hdr_label,
+            key="hdr_auto_refresh_ctrl",
+            label_visibility="collapsed",
+            help="Actualización automática en pantalla desde TradingView (sin API key).",
+        )
+        picked_label = picked_raw or "Manual"
+        new_sec = _REFRESH_LABEL_TO_SECONDS[picked_label]
+        if new_sec != active_refresh_sec:
+            updated = settings.model_copy(
+                update={
+                    "auto_refresh_seconds": new_sec,
+                    "auto_refresh_minutes": new_sec // 60 if new_sec >= 60 else 0,
+                }
+            )
+            settings_mgr.save(updated)
+            st.session_state["user_settings"] = updated
+            st.session_state.pop("cfg_auto_refresh_sec", None)
+            if picked_raw is None:
+                st.session_state.pop("hdr_auto_refresh_ctrl", None)
+            st.toast(
+                f"Auto-refresco en vivo activado cada {picked_label}."
+                if new_sec > 0
+                else "Auto-refresco desactivado (modo manual)."
+            )
+            st.rerun()
+
+    source_mode = st.session_state.get("last_refresh_source", "cache")
+    if active_refresh_sec > 0:
+        dot_cls = "status-dot-pulse"
+        lbl = _REFRESH_SECONDS_TO_LABEL.get(active_refresh_sec, f"{active_refresh_sec}s")
+        source_text = f"Auto {lbl}"
+    else:
+        dot_cls = "status-dot-live" if source_mode == "live" else "status-dot-cache"
+        source_text = "En vivo" if source_mode == "live" else "Caché local"
+    ts_text = _format_timestamp(meta.get("last_market_refresh_at"))
+
     with hdr_status:
         st.markdown(
             f'<div style="display:flex;justify-content:flex-end;align-items:center;">'
@@ -257,6 +339,9 @@ def main() -> None:
         if st.button("Actualizar", type="primary", width="stretch", key="btn_hdr_refresh"):
             _refresh_market_data(include_finnhub=bool(settings.finnhub_api_key.strip()))
             st.rerun()
+
+    # Mount live background auto-refresh timer when enabled
+    _mount_auto_refresh_timer(active_refresh_sec)
 
     if st.session_state.get("last_refresh_errors"):
         st.warning("Aviso de última actualización: " + " | ".join(st.session_state["last_refresh_errors"]))

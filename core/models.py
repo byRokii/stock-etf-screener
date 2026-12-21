@@ -311,11 +311,21 @@ class UserSettings(BaseModel):
     finnhub_api_key: str = ""
     remote_catalog_url: str = DEFAULT_REMOTE_CATALOG_URL
     auto_refresh_minutes: int = Field(default=0, ge=0, le=120)
+    auto_refresh_seconds: int = Field(default=0, ge=0, le=3600)
     default_min_etf_avg_volume: float = Field(default=100_000.0, ge=0.0)
     default_min_etf_dollar_volume: float = Field(default=1_000_000.0, ge=0.0)
     app_update_repo: str = DEFAULT_APP_UPDATE_REPO
     app_update_branch: str = DEFAULT_APP_UPDATE_BRANCH
     github_update_token: str = ""
+
+    @property
+    def effective_auto_refresh_seconds(self) -> int:
+        """Return active auto-refresh interval in seconds (supports legacy minutes setting)."""
+        if self.auto_refresh_seconds > 0:
+            return self.auto_refresh_seconds
+        if self.auto_refresh_minutes > 0:
+            return self.auto_refresh_minutes * 60
+        return 0
 
 
 class ScreenerFilters(BaseModel):
