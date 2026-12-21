@@ -571,3 +571,72 @@ def test_user_settings_auto_refresh_seconds_and_legacy_fallback(tmp_path: Path) 
     loaded = mgr.load()
     assert loaded.auto_refresh_seconds == 30
     assert loaded.effective_auto_refresh_seconds == 30
+
+
+def test_yahoo_live_price_overlay_and_fast_refresh(tmp_path: Path) -> None:
+    """Verify Yahoo real-time price overlay updates price/change/volume/RVOL while preserving TV technicals."""
+    from core.fetcher import MarketDataService, YahooLivePriceFetcher, apply_live_price_overlay
+
+    # Symbol mapping across US, Korea, China, Taiwan, and Hong Kong
+    assert YahooLivePriceFetcher.to_yahoo_symbol("NVDA", "NASDAQ") == "NVDA"
+    assert YahooLivePriceFetcher.to_yahoo_symbol("BRK.B", "NYSE") == "BRK-B"
+    assert YahooLivePriceFetcher.to_yahoo_symbol("005930", "KRX") == "005930.KS"
+    assert YahooLivePriceFetcher.to_yahoo_symbol("688981", "SSE") == "688981.SS"
+    assert YahooLivePriceFetcher.to_yahoo_symbol("2330", "TWSE") == "2330.TW"
+    assert YahooLivePriceFetcher.to_yahoo_symbol("07747", "HKEX") == "7747.HK"
+    assert YahooLivePriceFetcher.to_yahoo_symbol("00700", "HKEX") == "0700.HK"
+
+    # Overlay preserves RSI/EMA/earnings from TradingView while updating real-time price & derived metrics
+    tv_quote = MarketQuote(
+        symbol="ANT",
+        asset_kind="stock",
+        exchange="NASDAQ",
+        currency="USD",
+        price=155.07,
+        change_pct=12.78,
+        volume=10_000_000,
+        avg_volume=20_000_000,
+        rsi_1d=68.5,
+        ema_20=140.0,
+        ema_50=130.0,
+        high_52w=155.99,
+        next_earnings_date="2027-02-15",
+    )
+    merged, count = apply_live_price_overlay(
+        [tv_quote],
+        {"ANT": {"price": 141.50, "change_pct": -8.75, "volume": 50_000_000, "high_52w": 155.99, "low_52w": 73.85}},
+    )
+    assert count == 1
+    q = merged[0]
+    assert q.price == 141.50
+    assert q.change_pct == -8.75
+    assert q.perf_1d == -8.75
+    assert q.volume == 50_000_000
+    assert q.rvol == pytest.approx(2.5)
+    assert q.dollar_volume == pytest.approx(141.50 * 50_000_000)
+    # Technicals & earnings from TradingView preserved; EMA distance recalculated from new price
+    assert q.rsi_1d == 68.5
+    assert q.ema_20 == 140.0
+    assert q.dist_ema20_pct == pytest.approx(1.07, abs=0.01)
+    assert q.next_earnings_date == "2027-02-15"
+
+    # MarketDataService.refresh_live_prices_only updates cached quotes without calling TradingView
+    cache = MarketCache(db_path=tmp_path / "rt.db")
+    catalog = _sample_catalog()[:1]  # NVDA + NVDL, NVD, SOXL
+    initial_quotes = [q for sym, q in _sample_quotes().items() if sym in {"NVDA", "NVDL", "NVD", "SOXL"}]
+    cache.upsert_quotes(initial_quotes, source_label="live")
+
+    mock_tv = MagicMock()
+    mock_yahoo = MagicMock()
+    mock_yahoo.fetch_live_prices.return_value = {
+        "NVDA": {"price": 145.25, "change_pct": 4.10, "volume": 100_000_000},
+        "NVDL": {"price": 52.10, "change_pct": 8.20, "volume": 25_000_000},
+    }
+    svc = MarketDataService(cache=cache, tv_fetcher=mock_tv, live_price_fetcher=mock_yahoo)
+    report = svc.refresh_live_prices_only(catalog)
+    assert report.success is True
+    assert report.realtime_overlaid == 2
+    mock_tv.fetch_batch.assert_not_called()
+    assert cache.get_all_quotes()["NVDA"].price == 145.25
+    assert cache.get_metadata()["last_data_source"] == "live_rt"
+

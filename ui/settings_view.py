@@ -75,6 +75,7 @@ def render_settings_view(
         )
         refresh_options = {
             "Manual": 0,
+            "15s": 15,
             "30s": 30,
             "1 min": 60,
             "5 min": 300,

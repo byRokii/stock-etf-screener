@@ -108,12 +108,14 @@ _CUSTOM_CSS = """
 
 _REFRESH_LABEL_TO_SECONDS = {
     "Manual": 0,
+    "15s": 15,
     "30s": 30,
     "1m": 60,
     "5m": 300,
     "15m": 900,
 }
 _REFRESH_SECONDS_TO_LABEL = {v: k for k, v in _REFRESH_LABEL_TO_SECONDS.items()}
+_TV_TECHNICALS_REFRESH_SECONDS = 300
 
 
 def _format_timestamp(iso_ts: str | None) -> str:
@@ -173,10 +175,10 @@ def _bootstrap_state() -> None:
         st.session_state["catalog_entries"] = entries
         st.session_state["catalog_sync_result"] = sync_res
 
-    # Load from SQLite cache; only hit TradingView automatically on cold empty cache
+    # Load from SQLite cache; only hit network automatically on cold empty cache
     if "quotes_cache" not in st.session_state:
         if not cache.has_cached_quotes():
-            with st.spinner("Cargando cotizaciones iniciales en lote desde TradingView..."):
+            with st.spinner("Cargando cotizaciones iniciales en tiempo real..."):
                 report = data_service.refresh(
                     catalog_entries=st.session_state["catalog_entries"],
                     finnhub_api_key=settings.finnhub_api_key,
@@ -184,6 +186,8 @@ def _bootstrap_state() -> None:
                 )
                 st.session_state["last_refresh_source"] = "live" if report.success else "cache"
                 st.session_state["last_refresh_errors"] = report.errors
+                if report.success:
+                    st.session_state["last_full_tv_refresh_at"] = report.refreshed_at
         else:
             st.session_state["last_refresh_source"] = "cache"
             st.session_state["last_refresh_errors"] = []
@@ -193,24 +197,34 @@ def _bootstrap_state() -> None:
         st.session_state["cache_metadata"] = cache.get_metadata()
 
 
-def _refresh_market_data(include_finnhub: bool = True, quiet: bool = False) -> None:
+def _refresh_market_data(
+    include_finnhub: bool = True,
+    quiet: bool = False,
+    fast_live_only: bool = False,
+) -> None:
     _, _, cache, data_service = _get_services()
     settings = st.session_state["user_settings"]
     entries = st.session_state["catalog_entries"]
 
-    if quiet:
+    if fast_live_only:
+        report = data_service.refresh_live_prices_only(catalog_entries=entries)
+    elif quiet:
         report = data_service.refresh(
             catalog_entries=entries,
             finnhub_api_key=settings.finnhub_api_key,
             include_finnhub=False,
         )
+        if report.success:
+            st.session_state["last_full_tv_refresh_at"] = report.refreshed_at
     else:
-        with st.spinner("Actualizando cotizaciones en lote..."):
+        with st.spinner("Actualizando precios en tiempo real e indicadores..."):
             report = data_service.refresh(
                 catalog_entries=entries,
                 finnhub_api_key=settings.finnhub_api_key,
                 include_finnhub=include_finnhub and bool(settings.finnhub_api_key.strip()),
             )
+            if report.success:
+                st.session_state["last_full_tv_refresh_at"] = report.refreshed_at
 
     st.session_state["quotes_cache"] = cache.get_all_quotes()
     st.session_state["earnings_cache"] = cache.get_all_earnings()
@@ -219,7 +233,10 @@ def _refresh_market_data(include_finnhub: bool = True, quiet: bool = False) -> N
     st.session_state["last_refresh_errors"] = report.errors
 
     if report.success and not quiet:
-        msg = f"Actualizados {report.quotes_fetched} activos desde TradingView."
+        if report.realtime_overlaid > 0:
+            msg = f"Actualizados {report.quotes_fetched} activos ({report.realtime_overlaid} en tiempo real)."
+        else:
+            msg = f"Actualizados {report.quotes_fetched} activos desde TradingView."
         if report.finnhub_enriched > 0:
             msg += f" Finnhub: {report.finnhub_enriched} acciones."
         st.toast(msg)
@@ -240,22 +257,36 @@ def _sync_remote_catalog(remote_url: str) -> None:
 
 
 def _mount_auto_refresh_timer(interval_seconds: int) -> None:
-    """Run a live background timer fragment that refreshes market quotes automatically on screen."""
+    """Run a live background timer fragment that refreshes real-time prices on screen."""
     if interval_seconds <= 0:
         return
 
     @st.fragment(run_every=timedelta(seconds=interval_seconds))
     def _live_refresh_tick() -> None:
+        current_seq = st.session_state.get("_app_run_seq", 0)
+        is_scheduled_tick = st.session_state.get("_last_tick_seen_run") == current_seq
+        st.session_state["_last_tick_seen_run"] = current_seq
+
         meta = st.session_state.get("cache_metadata", {})
         elapsed = _seconds_since(meta.get("last_market_refresh_at"))
-        if elapsed is not None and elapsed >= max(interval_seconds - 2, 1):
-            _refresh_market_data(include_finnhub=False, quiet=True)
+
+        # Scheduled timer ticks always refresh; inline full-app runs only refresh if cache is stale
+        should_refresh = is_scheduled_tick or elapsed is None or elapsed >= interval_seconds
+        if should_refresh:
+            tv_elapsed = _seconds_since(st.session_state.get("last_full_tv_refresh_at"))
+            use_fast_live = tv_elapsed is not None and tv_elapsed < _TV_TECHNICALS_REFRESH_SECONDS
+            _refresh_market_data(
+                include_finnhub=False,
+                quiet=True,
+                fast_live_only=use_fast_live,
+            )
             st.rerun(scope="app")
 
     _live_refresh_tick()
 
 
 def main() -> None:
+    st.session_state["_app_run_seq"] = st.session_state.get("_app_run_seq", 0) + 1
     st.markdown(_CUSTOM_CSS, unsafe_allow_html=True)
     _bootstrap_state()
 
@@ -279,7 +310,7 @@ def main() -> None:
         current_hdr_label = "Manual"
 
     hdr_left, hdr_auto, hdr_status, hdr_btn = st.columns(
-        [2.0, 1.55, 1.85, 0.8],
+        [1.75, 1.95, 1.80, 0.75],
         vertical_alignment="center",
     )
     with hdr_left:
@@ -295,7 +326,7 @@ def main() -> None:
             default=current_hdr_label,
             key="hdr_auto_refresh_ctrl",
             label_visibility="collapsed",
-            help="Actualización automática en pantalla desde TradingView (sin API key).",
+            help="Actualización automática en tiempo real (~1-3s de latencia, sin API key).",
         )
         picked_label = picked_raw or "Manual"
         new_sec = _REFRESH_LABEL_TO_SECONDS[picked_label]
@@ -312,20 +343,24 @@ def main() -> None:
             if picked_raw is None:
                 st.session_state.pop("hdr_auto_refresh_ctrl", None)
             st.toast(
-                f"Auto-refresco en vivo activado cada {picked_label}."
+                f"Auto-refresco en tiempo real activado cada {picked_label}."
                 if new_sec > 0
                 else "Auto-refresco desactivado (modo manual)."
             )
             st.rerun()
 
     source_mode = st.session_state.get("last_refresh_source", "cache")
+    is_rt = meta.get("last_data_source") == "live_rt"
     if active_refresh_sec > 0:
         dot_cls = "status-dot-pulse"
         lbl = _REFRESH_SECONDS_TO_LABEL.get(active_refresh_sec, f"{active_refresh_sec}s")
-        source_text = f"Auto {lbl}"
+        source_text = f"Auto {lbl} · RT" if is_rt else f"Auto {lbl}"
     else:
         dot_cls = "status-dot-live" if source_mode == "live" else "status-dot-cache"
-        source_text = "En vivo" if source_mode == "live" else "Caché local"
+        if source_mode == "live":
+            source_text = "Tiempo real" if is_rt else "En vivo"
+        else:
+            source_text = "Caché local"
     ts_text = _format_timestamp(meta.get("last_market_refresh_at"))
 
     with hdr_status:

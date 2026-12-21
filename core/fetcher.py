@@ -20,6 +20,7 @@ from core.models import EarningsInfo, MarketQuote, NewsItem, StockCatalogEntry, 
 
 TRADINGVIEW_SCANNER_BASE = "https://scanner.tradingview.com"
 TRADINGVIEW_SCANNER_URL = f"{TRADINGVIEW_SCANNER_BASE}/america/scan"
+YAHOO_SPARK_URL = "https://query1.finance.yahoo.com/v7/finance/spark"
 DEFAULT_TV_MARKETS = ("america", "korea", "china", "taiwan", "hongkong")
 FINNHUB_BASE_URL = "https://finnhub.io/api/v1"
 
@@ -101,6 +102,7 @@ class RefreshReport:
     success: bool
     source: str  # "live" or "cache"
     quotes_fetched: int = 0
+    realtime_overlaid: int = 0
     missing_symbols: list[str] = field(default_factory=list)
     finnhub_enriched: int = 0
     errors: list[str] = field(default_factory=list)
@@ -462,6 +464,230 @@ class FinnhubClient:
         return results, errors
 
 
+_YAHOO_EXCHANGE_SUFFIX = {
+    "KRX": ".KS",
+    "SSE": ".SS",
+    "SZSE": ".SZ",
+    "TWSE": ".TW",
+    "TPEX": ".TWO",
+    "HKEX": ".HK",
+}
+
+
+class YahooLivePriceFetcher:
+    """Zero-API-key real-time batch price overlay via Yahoo Finance v7 spark endpoint.
+
+    TradingView's unauthenticated public scanner serves 15-minute delayed quotes
+    (``delayed_streaming_900``) for US exchanges. Overlaying Yahoo Finance spark quotes
+    provides ~1-3 second real-time prices, intraday % change, and volume across US,
+    Korea, China, Taiwan, and Hong Kong in ~0.3s per batch while preserving all
+    TradingView technical indicators (RSI Multi-TF, EMAs, RVOL, earnings, etc.).
+    """
+
+    def __init__(
+        self,
+        endpoint: str = YAHOO_SPARK_URL,
+        timeout: float = 8.0,
+        session: Optional[requests.Session] = None,
+    ) -> None:
+        self.endpoint = endpoint
+        self.timeout = timeout
+        self.session = session or requests.Session()
+        self.session.headers.update(
+            {
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+                ),
+                "Accept": "application/json",
+            }
+        )
+
+    @staticmethod
+    def to_yahoo_symbol(symbol: str, exchange: Optional[str] = None) -> str:
+        """Map a canonical catalog symbol + exchange into its Yahoo Finance ticker."""
+        sym = symbol.strip().upper()
+        ex = (exchange or "").strip().upper()
+        if ex == "HKEX":
+            stripped = sym.lstrip("0")
+            if len(stripped) < 4:
+                stripped = stripped.zfill(4)
+            return f"{stripped}.HK"
+        if ex in _YAHOO_EXCHANGE_SUFFIX:
+            return f"{sym}{_YAHOO_EXCHANGE_SUFFIX[ex]}"
+        return sym.replace(".", "-")
+
+    def fetch_live_prices(
+        self,
+        symbols_with_exchange: dict[str, Optional[str]],
+        chunk_size: int = 20,
+    ) -> dict[str, dict[str, Optional[float]]]:
+        """Fetch real-time price snapshots in batch; returns {canonical_symbol: fields}."""
+        if not symbols_with_exchange:
+            return {}
+
+        yf_to_canonical: dict[str, str] = {}
+        yf_symbols: list[str] = []
+        for canonical, exchange in symbols_with_exchange.items():
+            yf_sym = self.to_yahoo_symbol(canonical, exchange)
+            if yf_sym not in yf_to_canonical:
+                yf_to_canonical[yf_sym] = canonical
+                yf_symbols.append(yf_sym)
+
+        now_epoch = int(time.time())
+        results: dict[str, dict[str, Optional[float]]] = {}
+
+        for start in range(0, len(yf_symbols), chunk_size):
+            batch = yf_symbols[start : start + chunk_size]
+            resp = self.session.get(
+                self.endpoint,
+                params={
+                    "symbols": ",".join(batch),
+                    "range": "1d",
+                    "interval": "1m",
+                    "includePrePost": "true",
+                    "_": str(now_epoch),
+                },
+                timeout=self.timeout,
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+
+            for item in payload.get("spark", {}).get("result", []):
+                responses = item.get("response") or []
+                if not responses:
+                    continue
+                meta = responses[0].get("meta") or {}
+                yf_sym = str(meta.get("symbol") or "").strip().upper()
+                canonical = yf_to_canonical.get(yf_sym)
+                if not canonical:
+                    continue
+
+                price = _to_float(meta.get("regularMarketPrice"))
+                if price is None:
+                    price = _to_float(meta.get("fulldayPrice"))
+                if price is None or price <= 0:
+                    continue
+
+                prev_close = _to_float(meta.get("previousClose"))
+                if prev_close is None or prev_close <= 0:
+                    prev_close = _to_float(meta.get("chartPreviousClose"))
+
+                change_pct = _to_float(meta.get("regularMarketChangePercent"))
+                if change_pct is None and prev_close and prev_close > 0:
+                    change_pct = ((price - prev_close) / prev_close) * 100.0
+
+                # Compute live pre-market % if currently inside the pre-market window
+                premarket_pct: Optional[float] = None
+                periods = meta.get("currentTradingPeriod") or {}
+                pre_p = periods.get("pre") or {}
+                reg_p = periods.get("regular") or {}
+                pre_start = _to_float(pre_p.get("start"))
+                reg_start = _to_float(reg_p.get("start"))
+                fullday_price = _to_float(meta.get("fulldayPrice"))
+                if (
+                    pre_start is not None
+                    and reg_start is not None
+                    and pre_start <= now_epoch < reg_start
+                    and fullday_price is not None
+                    and prev_close
+                    and prev_close > 0
+                ):
+                    premarket_pct = ((fullday_price - prev_close) / prev_close) * 100.0
+
+                volume = _to_float(meta.get("regularMarketVolume"))
+                if volume is not None and volume <= 0:
+                    volume = None
+
+                high_52w = _to_float(meta.get("fiftyTwoWeekHigh"))
+                low_52w = _to_float(meta.get("fiftyTwoWeekLow"))
+
+                results[canonical] = {
+                    "price": price,
+                    "change_pct": change_pct,
+                    "premarket_change_pct": premarket_pct,
+                    "volume": volume,
+                    "high_52w": high_52w if (high_52w and high_52w > 0) else None,
+                    "low_52w": low_52w if (low_52w and low_52w > 0) else None,
+                }
+
+        return results
+
+
+def apply_live_price_overlay(
+    quotes: list[MarketQuote],
+    live_map: dict[str, dict[str, Optional[float]]],
+    updated_at: Optional[str] = None,
+) -> tuple[list[MarketQuote], int]:
+    """Overlay real-time Yahoo price/change/volume onto TradingView quotes without losing technicals."""
+    if not live_map:
+        return quotes, 0
+
+    ts = updated_at or utc_now_iso()
+    merged: list[MarketQuote] = []
+    overlaid = 0
+
+    for q in quotes:
+        live = live_map.get(q.symbol)
+        if not live or live.get("price") is None:
+            merged.append(q)
+            continue
+
+        new_price = live["price"]
+        new_change = live.get("change_pct") if live.get("change_pct") is not None else q.change_pct
+        new_vol = live.get("volume") if live.get("volume") is not None else q.volume
+        new_pre = (
+            live.get("premarket_change_pct")
+            if live.get("premarket_change_pct") is not None
+            else q.premarket_change_pct
+        )
+
+        new_dollar_vol = q.dollar_volume
+        if new_price is not None and new_vol is not None:
+            new_dollar_vol = new_price * new_vol
+
+        new_avg_dollar_vol = q.avg_dollar_volume
+        if new_price is not None and q.avg_volume is not None:
+            new_avg_dollar_vol = new_price * q.avg_volume
+
+        new_rvol = q.rvol
+        if new_vol is not None and q.avg_volume and q.avg_volume > 0:
+            new_rvol = new_vol / q.avg_volume
+
+        new_high_52w = q.high_52w
+        if live.get("high_52w") is not None:
+            new_high_52w = max(live["high_52w"], new_price) if new_price else live["high_52w"]
+        elif new_high_52w is not None and new_price is not None and new_price > new_high_52w:
+            new_high_52w = new_price
+
+        new_low_52w = q.low_52w
+        if live.get("low_52w") is not None:
+            new_low_52w = min(live["low_52w"], new_price) if new_price else live["low_52w"]
+        elif new_low_52w is not None and new_price is not None and new_price < new_low_52w:
+            new_low_52w = new_price
+
+        merged.append(
+            q.model_copy(
+                update={
+                    "price": new_price,
+                    "change_pct": new_change,
+                    "perf_1d": new_change,
+                    "premarket_change_pct": new_pre,
+                    "volume": new_vol,
+                    "dollar_volume": new_dollar_vol,
+                    "avg_dollar_volume": new_avg_dollar_vol,
+                    "rvol": new_rvol,
+                    "high_52w": new_high_52w,
+                    "low_52w": new_low_52w,
+                    "updated_at": ts,
+                }
+            )
+        )
+        overlaid += 1
+
+    return merged, overlaid
+
+
 class MarketDataService:
     """High-level coordinator that fetches live snapshots and writes them to SQLite cache."""
 
@@ -470,10 +696,12 @@ class MarketDataService:
         cache: MarketCache,
         tv_fetcher: Optional[TradingViewFetcher] = None,
         finnhub_client: Optional[FinnhubClient] = None,
+        live_price_fetcher: Optional[YahooLivePriceFetcher] = None,
     ) -> None:
         self.cache = cache
         self.tv_fetcher = tv_fetcher or TradingViewFetcher()
         self.finnhub_client = finnhub_client or FinnhubClient()
+        self.live_price_fetcher = live_price_fetcher or YahooLivePriceFetcher()
 
     def refresh(
         self,
@@ -481,10 +709,11 @@ class MarketDataService:
         finnhub_api_key: str = "",
         include_finnhub: bool = True,
     ) -> RefreshReport:
-        """Fetch latest quotes (and optional Finnhub data) and update SQLite cache."""
+        """Fetch latest TradingView technicals + real-time Yahoo prices (and optional Finnhub)."""
         stock_symbols, etf_symbols = CatalogManager.extract_symbols(catalog_entries)
         errors: list[str] = []
         quotes_fetched = 0
+        realtime_overlaid = 0
         missing_symbols: list[str] = []
         source = "cache"
 
@@ -494,7 +723,16 @@ class MarketDataService:
                 etf_symbols=etf_symbols,
             )
             if quotes:
-                quotes_fetched = self.cache.upsert_quotes(quotes, source_label="live")
+                # Overlay ~1-3s real-time prices from Yahoo Finance (fail-soft)
+                try:
+                    sym_exch = {q.symbol: q.exchange for q in quotes}
+                    live_map = self.live_price_fetcher.fetch_live_prices(sym_exch)
+                    quotes, realtime_overlaid = apply_live_price_overlay(quotes, live_map)
+                except requests.RequestException:
+                    realtime_overlaid = 0
+
+                source_label = "live_rt" if realtime_overlaid > 0 else "live"
+                quotes_fetched = self.cache.upsert_quotes(quotes, source_label=source_label)
                 source = "live"
             else:
                 errors.append("TradingView no devolvió cotizaciones para los símbolos solicitados.")
@@ -515,8 +753,58 @@ class MarketDataService:
             success=(quotes_fetched > 0),
             source=source,
             quotes_fetched=quotes_fetched,
+            realtime_overlaid=realtime_overlaid,
             missing_symbols=missing_symbols,
             finnhub_enriched=finnhub_enriched,
             errors=errors,
             refreshed_at=utc_now_iso(),
         )
+
+    def refresh_live_prices_only(
+        self,
+        catalog_entries: list[StockCatalogEntry],
+    ) -> RefreshReport:
+        """Ultra-fast (~0.3s) real-time price/volume refresh over cached TradingView technicals.
+
+        Falls back automatically to a full TradingView + Yahoo refresh if the local cache
+        does not yet contain quotes for the catalog.
+        """
+        stock_symbols, etf_symbols = CatalogManager.extract_symbols(catalog_entries)
+        expected_symbols = set(stock_symbols) | set(etf_symbols)
+        cached_map = self.cache.get_all_quotes()
+        cached_quotes = [q for sym, q in cached_map.items() if sym in expected_symbols]
+
+        if not cached_quotes or len(cached_quotes) < max(1, int(len(expected_symbols) * 0.7)):
+            return self.refresh(
+                catalog_entries=catalog_entries,
+                finnhub_api_key="",
+                include_finnhub=False,
+            )
+
+        errors: list[str] = []
+        try:
+            sym_exch = {q.symbol: q.exchange for q in cached_quotes}
+            live_map = self.live_price_fetcher.fetch_live_prices(sym_exch)
+            now = utc_now_iso()
+            updated_quotes, overlaid = apply_live_price_overlay(cached_quotes, live_map, updated_at=now)
+            if overlaid > 0:
+                quotes_fetched = self.cache.upsert_quotes(updated_quotes, source_label="live_rt")
+                return RefreshReport(
+                    success=True,
+                    source="live",
+                    quotes_fetched=quotes_fetched,
+                    realtime_overlaid=overlaid,
+                    refreshed_at=now,
+                )
+        except requests.RequestException as exc:
+            errors.append(f"Error consultando cotizaciones en tiempo real: {exc}")
+
+        # Fallback to full TradingView refresh if Yahoo live overlay failed
+        report = self.refresh(
+            catalog_entries=catalog_entries,
+            finnhub_api_key="",
+            include_finnhub=False,
+        )
+        if errors and not report.success:
+            report.errors = errors + report.errors
+        return report
