@@ -5,7 +5,7 @@ Operates exclusively against in-memory / SQLite cached snapshots with zero UI de
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Optional
 
 import pandas as pd
@@ -598,3 +598,201 @@ def etfs_to_dataframe(stock_result: ScreenerStockResult, rsi_timeframe: str = "1
             }
         )
     return pd.DataFrame(rows)
+
+
+def compute_ema_summary(results: list[ScreenerStockResult]) -> dict:
+    """Summarize EMA structure and 52-week drawdown stats across filtered stocks."""
+    bullish_aligned = 0
+    bearish_aligned = 0
+    above_ema200 = 0
+    below_ema200 = 0
+    deep_drawdown = 0
+    near_highs = 0
+
+    for item in results:
+        q = item.quote
+        if q is None or q.price is None:
+            continue
+        p = q.price
+        if q.ema_20 and q.ema_50 and q.ema_200:
+            if p > q.ema_20 > q.ema_50 > q.ema_200:
+                bullish_aligned += 1
+            elif p < q.ema_20 < q.ema_50 < q.ema_200:
+                bearish_aligned += 1
+        if q.ema_200:
+            if p >= q.ema_200:
+                above_ema200 += 1
+            else:
+                below_ema200 += 1
+        dd = q.drawdown_52w_pct
+        if dd is not None:
+            if dd <= -25.0:
+                deep_drawdown += 1
+            if dd >= -10.0:
+                near_highs += 1
+
+    return {
+        "bullish_aligned": bullish_aligned,
+        "bearish_aligned": bearish_aligned,
+        "above_ema200": above_ema200,
+        "below_ema200": below_ema200,
+        "deep_drawdown": deep_drawdown,
+        "near_highs": near_highs,
+    }
+
+
+def ema_matrix_to_dataframe(results: list[ScreenerStockResult]) -> pd.DataFrame:
+    """Build dedicated EMA (20/50/200) and 52-week drawdown dataframe with linked ETFs."""
+    rows: list[dict] = []
+    for item in results:
+        q = item.quote
+        long_etfs = [
+            f"{e.definition.symbol} ({e.definition.leverage})"
+            for e in item.etfs
+            if e.definition.direction == "Long"
+        ]
+        short_etfs = [
+            f"{e.definition.symbol} ({e.definition.leverage})"
+            for e in item.etfs
+            if e.definition.direction == "Short"
+        ]
+        rows.append(
+            {
+                "Ticker": item.entry.ticker,
+                "Empresa": item.entry.name,
+                "Sector": item.entry.sector,
+                "Precio": q.price if q else None,
+                "Moneda": q.currency if (q and q.currency) else "—",
+                "EMA20": round(q.ema_20, 2) if (q and q.ema_20 is not None) else None,
+                "Δ EMA20 (%)": q.dist_ema20_pct if q else None,
+                "EMA50": round(q.ema_50, 2) if (q and q.ema_50 is not None) else None,
+                "Δ EMA50 (%)": q.dist_ema50_pct if q else None,
+                "EMA200": round(q.ema_200, 2) if (q and q.ema_200 is not None) else None,
+                "Δ EMA200 (%)": q.dist_ema200_pct if q else None,
+                "Estructura": q.ema_trend_label if q else "N/D",
+                "Máx 52W": round(q.high_52w, 2) if (q and q.high_52w is not None) else None,
+                "Drawdown 52W (%)": q.drawdown_52w_pct if q else None,
+                "ETFs Long": ", ".join(long_etfs) if long_etfs else "—",
+                "ETFs Short": ", ".join(short_etfs) if short_etfs else "—",
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+_ES_MONTHS = {
+    1: "Enero",
+    2: "Febrero",
+    3: "Marzo",
+    4: "Abril",
+    5: "Mayo",
+    6: "Junio",
+    7: "Julio",
+    8: "Agosto",
+    9: "Septiembre",
+    10: "Octubre",
+    11: "Noviembre",
+    12: "Diciembre",
+}
+_ES_MONTHS_SHORT = {
+    1: "Ene",
+    2: "Feb",
+    3: "Mar",
+    4: "Abr",
+    5: "May",
+    6: "Jun",
+    7: "Jul",
+    8: "Ago",
+    9: "Sep",
+    10: "Oct",
+    11: "Nov",
+    12: "Dic",
+}
+_ES_WEEKDAYS = {
+    0: "Lun",
+    1: "Mar",
+    2: "Mié",
+    3: "Jue",
+    4: "Vie",
+    5: "Sáb",
+    6: "Dom",
+}
+
+
+def build_earnings_calendar_entries(
+    results: list[ScreenerStockResult],
+    today: Optional[date] = None,
+) -> list[dict]:
+    """Build chronologically sorted earnings calendar entries for the Earnings Whispers view."""
+    ref_today = today or date.today()
+    events: list[dict] = []
+
+    for item in results:
+        q = item.quote
+        e = item.earnings
+        earn_date, eps_est, days_left, source = resolve_earnings_info(q, e, today=ref_today)
+        if not earn_date:
+            continue
+        try:
+            d_obj = date.fromisoformat(earn_date[:10])
+        except ValueError:
+            continue
+
+        # Revenue estimate: prefer Finnhub if present, else TradingView
+        rev_est: Optional[float] = None
+        if e and e.revenue_estimate is not None:
+            rev_est = e.revenue_estimate
+        elif q and q.revenue_estimate is not None:
+            rev_est = q.revenue_estimate
+
+        monday = d_obj - timedelta(days=d_obj.weekday())
+        friday = monday + timedelta(days=4)
+        iso_year, iso_week, _ = d_obj.isocalendar()
+        week_key = f"{iso_year}-W{iso_week:02d}"
+        week_label = (
+            f"Semana {monday.day} {_ES_MONTHS_SHORT[monday.month]} – "
+            f"{friday.day} {_ES_MONTHS_SHORT[friday.month]} {friday.year}"
+        )
+        month_key = f"{d_obj.year}-{d_obj.month:02d}"
+        month_label = f"{_ES_MONTHS[d_obj.month]} {d_obj.year}"
+
+        etf_badges = [
+            {
+                "symbol": etf.definition.symbol,
+                "direction": etf.definition.direction,
+                "leverage": etf.definition.leverage,
+                "type": etf.definition.type,
+            }
+            for etf in item.etfs
+        ]
+
+        events.append(
+            {
+                "ticker": item.entry.ticker,
+                "name": item.entry.name,
+                "sector": item.entry.sector,
+                "sub_segment": item.entry.sub_segment,
+                "date": earn_date[:10],
+                "date_obj": d_obj,
+                "weekday_idx": d_obj.weekday(),
+                "weekday": _ES_WEEKDAYS[d_obj.weekday()],
+                "days_left": days_left,
+                "week_key": week_key,
+                "week_start": monday,
+                "week_label": week_label,
+                "month_key": month_key,
+                "month_label": month_label,
+                "eps_estimate": eps_est,
+                "revenue_estimate": rev_est,
+                "currency": q.currency if (q and q.currency) else "USD",
+                "price": q.price if q else None,
+                "change_pct": q.change_pct if q else None,
+                "rsi_1d": q.rsi_1d if q else None,
+                "drawdown_52w_pct": q.drawdown_52w_pct if q else None,
+                "source": source,
+                "etfs": etf_badges,
+            }
+        )
+
+    events.sort(key=lambda ev: (ev["date_obj"], ev["ticker"]))
+    return events
+

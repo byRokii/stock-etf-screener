@@ -52,6 +52,7 @@ TV_COLUMNS = [
     "price_52_week_low",
     "earnings_release_next_date",
     "earnings_per_share_forecast_next_fq",
+    "revenue_forecast_next_fq",
 ]
 
 _PRIMARY_EXCHANGES = {
@@ -250,6 +251,7 @@ class TradingViewFetcher:
                     low_52w=_to_float(row.get("price_52_week_low")),
                     next_earnings_date=_epoch_to_iso_date(row.get("earnings_release_next_date")),
                     eps_estimate=_to_float(row.get("earnings_per_share_forecast_next_fq")),
+                    revenue_estimate=_to_float(row.get("revenue_forecast_next_fq")),
                     updated_at=now,
                 )
 

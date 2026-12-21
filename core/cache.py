@@ -63,6 +63,7 @@ class MarketCache:
                     low_52w REAL,
                     next_earnings_date TEXT,
                     eps_estimate REAL,
+                    revenue_estimate REAL,
                     updated_at TEXT NOT NULL
                 );
 
@@ -116,6 +117,7 @@ class MarketCache:
             "low_52w": "REAL",
             "next_earnings_date": "TEXT",
             "eps_estimate": "REAL",
+            "revenue_estimate": "REAL",
         }
         for col, col_type in migrations.items():
             if col not in existing_cols:
@@ -138,8 +140,8 @@ class MarketCache:
                         perf_1d, perf_1w, perf_1m,
                         rsi_1h, rsi_4h, rsi_1d, rsi_1w,
                         ema_20, ema_50, ema_200, high_52w, low_52w,
-                        next_earnings_date, eps_estimate, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        next_earnings_date, eps_estimate, revenue_estimate, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(symbol) DO UPDATE SET
                         asset_kind = excluded.asset_kind,
                         name = excluded.name,
@@ -169,6 +171,7 @@ class MarketCache:
                         low_52w = excluded.low_52w,
                         next_earnings_date = excluded.next_earnings_date,
                         eps_estimate = excluded.eps_estimate,
+                        revenue_estimate = excluded.revenue_estimate,
                         updated_at = excluded.updated_at
                     """,
                     (
@@ -201,6 +204,7 @@ class MarketCache:
                         q.low_52w,
                         q.next_earnings_date,
                         q.eps_estimate,
+                        q.revenue_estimate,
                         ts,
                     ),
                 )
@@ -280,6 +284,7 @@ class MarketCache:
                 low_52w=row["low_52w"],
                 next_earnings_date=row["next_earnings_date"],
                 eps_estimate=row["eps_estimate"],
+                revenue_estimate=row["revenue_estimate"],
                 updated_at=row["updated_at"],
             )
             result[quote.symbol] = quote

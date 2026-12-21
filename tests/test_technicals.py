@@ -191,3 +191,81 @@ def test_sqlite_migrates_new_ema_52w_and_earnings_columns(tmp_path: Path) -> Non
     assert q.high_52w == pytest.approx(658.52)
     assert q.next_earnings_date == "2027-02-02"
     assert q.eps_estimate == pytest.approx(2.94)
+
+
+def test_ema_workspace_and_earnings_calendar_builders() -> None:
+    from core.models import ETFDefinition
+    from core.screener import (
+        build_earnings_calendar_entries,
+        compute_ema_summary,
+        ema_matrix_to_dataframe,
+    )
+
+    entries = [
+        StockCatalogEntry(
+            ticker="NVDA",
+            name="NVIDIA Corp",
+            sector="Semiconductors",
+            etfs=[
+                ETFDefinition(symbol="NVDL", type="Single-Stock", leverage="2x", direction="Long", daily_reset=True)
+            ],
+        ),
+        StockCatalogEntry(
+            ticker="AMD",
+            name="AMD",
+            sector="Semiconductors",
+            etfs=[
+                ETFDefinition(symbol="AMDL", type="Single-Stock", leverage="2x", direction="Long", daily_reset=True),
+                ETFDefinition(symbol="DAMD", type="Single-Stock", leverage="2x", direction="Short", daily_reset=True),
+            ],
+        ),
+    ]
+    quotes = {
+        "NVDA": MarketQuote(
+            symbol="NVDA",
+            price=141.0,
+            currency="USD",
+            ema_20=145.0,
+            ema_50=165.0,
+            ema_200=190.0,
+            high_52w=243.0,
+            rsi_1d=46.1,
+            next_earnings_date="2027-02-24",
+            eps_estimate=2.86,
+            revenue_estimate=130_000_000_000.0,
+        ),
+        "AMD": MarketQuote(
+            symbol="AMD",
+            price=512.0,
+            currency="USD",
+            ema_20=458.0,
+            ema_50=482.0,
+            ema_200=445.0,
+            high_52w=550.0,
+            rsi_1d=57.6,
+            next_earnings_date="2027-02-02",
+            eps_estimate=2.94,
+            revenue_estimate=17_080_000_000.0,
+        ),
+    }
+
+    res = screen_stocks(entries, quotes, filters=ScreenerFilters())
+
+    ema_sum = compute_ema_summary(res)
+    assert ema_sum["above_ema200"] == 1
+    assert ema_sum["below_ema200"] == 1
+    assert ema_sum["deep_drawdown"] == 1  # NVDA -41.98%
+    assert ema_sum["near_highs"] == 1  # AMD -6.91%
+
+    ema_df = ema_matrix_to_dataframe(res)
+    for col in ("EMA20", "Δ EMA20 (%)", "EMA50", "Δ EMA50 (%)", "EMA200", "Δ EMA200 (%)", "Estructura", "Drawdown 52W (%)"):
+        assert col in ema_df.columns
+
+    cal = build_earnings_calendar_entries(res, today=date(2026, 12, 21))
+    assert [ev["ticker"] for ev in cal] == ["AMD", "NVDA"]  # Sorted chronologically!
+    assert cal[0]["weekday"] == "Mar"
+    assert cal[0]["month_label"] == "Febrero 2027"
+    assert cal[0]["revenue_estimate"] == pytest.approx(17_080_000_000.0)
+    assert len(cal[0]["etfs"]) == 2
+    assert cal[1]["days_left"] == 65
+

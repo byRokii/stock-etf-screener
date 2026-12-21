@@ -19,9 +19,10 @@ from core.exporter import export_to_csv, export_to_markdown
 from core.fetcher import MarketDataService
 from core.screener import compute_kpis, results_to_dataframe, screen_stocks
 from ui.detail_panel import render_detail_panel
-from ui.rsi_view import render_rsi_view
+from ui.earnings_view import render_earnings_view
 from ui.settings_view import render_settings_view
 from ui.sidebar import render_sidebar
+from ui.technical_view import render_technical_view
 
 st.set_page_config(
     page_title="Stock & ETF Screener",
@@ -279,8 +280,13 @@ def main() -> None:
             "Haz clic en **Actualizar** (arriba a la derecha) para poblar tu caché local."
         )
 
-    tab_screener, tab_rsi, tab_settings = st.tabs(
-        ["Screener (Padre → Hijos)", "Monitor RSI (Multi-TF)", "Configuración y Catálogo"]
+    tab_screener, tab_tech, tab_earnings, tab_settings = st.tabs(
+        [
+            "Screener (Padre → Hijos)",
+            "Análisis Técnico",
+            "Calendario Earnings",
+            "Configuración y Catálogo",
+        ]
     )
 
     with tab_screener:
@@ -436,8 +442,11 @@ def main() -> None:
             st.divider()
             render_detail_panel(selected_result, rsi_timeframe=rsi_tf)
 
-    with tab_rsi:
-        render_rsi_view(results=results, active_timeframe=rsi_tf)
+    with tab_tech:
+        render_technical_view(results=results, active_timeframe=rsi_tf)
+
+    with tab_earnings:
+        render_earnings_view(results=results)
 
     with tab_settings:
         render_settings_view(

@@ -194,6 +194,7 @@ class MarketQuote(BaseModel):
     low_52w: Optional[float] = None
     next_earnings_date: Optional[str] = None
     eps_estimate: Optional[float] = None
+    revenue_estimate: Optional[float] = None
     updated_at: Optional[str] = None
 
     @field_validator("symbol")
