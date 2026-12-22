@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+from typing import Optional
+
 import altair as alt
 import pandas as pd
 import streamlit as st
 
-from core.models import ScreenerStockResult
-from core.screener import compute_ema_summary, ema_matrix_to_dataframe
+from core.models import ScreenerETFResult, ScreenerStockResult
+from core.screener import (
+    combined_ema_matrix_to_dataframe,
+    compute_ema_summary,
+    ema_matrix_to_dataframe,
+    etf_ema_matrix_to_dataframe,
+)
 from ui.rsi_view import render_rsi_view
 
 
@@ -57,15 +64,23 @@ def _sync_ema_tf_from_workspace() -> None:
 def _render_ema_workspace(
     results: list[ScreenerStockResult],
     active_ema_timeframe: str = "1D",
+    etf_results: Optional[list[ScreenerETFResult]] = None,
+    universe_mode: str = "Acciones",
 ) -> None:
     """Render dedicated Multi-TF EMA (20/50/200) structure and 52-week drawdown workspace."""
     if "tech_ema_tf" not in st.session_state:
         st.session_state["tech_ema_tf"] = active_ema_timeframe
 
+    etfs_list = etf_results or []
+    scope_stocks = results if universe_mode in ("Acciones", "Todos") else []
+    scope_etfs = etfs_list if universe_mode in ("ETFs", "Todos") else []
+    scope_items: list[ScreenerStockResult | ScreenerETFResult] = list(scope_stocks) + list(scope_etfs)
+    unit_label = {"Acciones": "acciones", "ETFs": "ETFs", "Todos": "activos"}.get(universe_mode, "activos")
+
     hdr_l, hdr_tf = st.columns([2.6, 1.4], vertical_alignment="center")
     with hdr_l:
         ema_tf_preview = st.session_state.get("tech_ema_tf") or "1D"
-        st.markdown(f"### Estructura de EMAs (`{ema_tf_preview}` · `20/50/200`) y Drawdown 52W")
+        st.markdown(f"### Estructura de EMAs (`{ema_tf_preview}` · `20/50/200`) y Drawdown 52W · *{universe_mode}*")
         st.caption(
             "Cambia la temporalidad (`1H`, `4H`, `1D`, `1W`) para evaluar tendencia, distancia porcentual "
             "desde el precio en vivo y corrección desde máximos anuales."
@@ -80,23 +95,23 @@ def _render_ema_workspace(
 
     ema_tf = st.session_state.get("tech_ema_tf") or "1D"
 
-    if not results:
-        st.info("No hay acciones que coincidan con los filtros laterales actuales.")
+    if not scope_items:
+        st.info(f"No hay {unit_label} que coincidan con los filtros laterales actuales.")
         return
 
     has_any_ema = any(
         r.quote is not None
         and any(v is not None for v in r.quote.get_emas(ema_tf))
-        for r in results
+        for r in scope_items
     )
     if not has_any_ema:
         st.warning(
-            f"Tu caché local aún no contiene datos de EMAs en temporalidad **{ema_tf}**. "
+            f"Tu caché local aún no contiene datos de EMAs en temporalidad **{ema_tf}** para {unit_label}. "
             "Haz clic en **Actualizar** (arriba a la derecha) para descargarlos desde TradingView."
         )
         return
 
-    summary = compute_ema_summary(results, timeframe=ema_tf)
+    summary = compute_ema_summary(scope_stocks, timeframe=ema_tf, etf_results=scope_etfs)
 
     k1, k2, k3, k4 = st.columns(4)
     k1.metric(
@@ -165,7 +180,12 @@ def _render_ema_workspace(
             or "Mayor a menor"
         )
 
-    ema_df = ema_matrix_to_dataframe(results, timeframe=ema_tf)
+    if universe_mode == "ETFs":
+        ema_df = etf_ema_matrix_to_dataframe(scope_etfs, timeframe=ema_tf)
+    elif universe_mode == "Todos":
+        ema_df = combined_ema_matrix_to_dataframe(scope_stocks, scope_etfs, timeframe=ema_tf)
+    else:
+        ema_df = ema_matrix_to_dataframe(scope_stocks, timeframe=ema_tf)
 
     if ema_mode == "Alcista (20>50>200)":
         ema_df = ema_df[ema_df["Estructura"].str.startswith("Alcista", na=False)]
@@ -179,7 +199,7 @@ def _render_ema_workspace(
         ema_df = ema_df[ema_df["Drawdown 52W (%)"].notna() & (ema_df["Drawdown 52W (%)"] >= -10.0)]
 
     if ema_df.empty:
-        st.info(f"Ninguna acción del universo filtrado cumple **{ema_mode}** en `{ema_tf}`.")
+        st.info(f"Ningún activo ({unit_label}) cumple **{ema_mode}** en `{ema_tf}`.")
         return
 
     ascending = order_dir == "Menor a mayor"
@@ -197,8 +217,14 @@ def _render_ema_workspace(
         hide_index=True,
         column_config={
             "Ticker": st.column_config.TextColumn("Ticker", width="small"),
+            "Tipo": st.column_config.TextColumn("Tipo", width="small"),
             "Empresa": st.column_config.TextColumn("Empresa", width="medium"),
+            "Nombre": st.column_config.TextColumn("Nombre", width="medium"),
             "Sector": st.column_config.TextColumn("Sector", width="medium"),
+            "Categoría": st.column_config.TextColumn("Categoría", width="small"),
+            "Sector / Cat.": st.column_config.TextColumn("Sector / Cat.", width="medium"),
+            "Dir/Apal.": st.column_config.TextColumn("Dir/Apal.", width="small"),
+            "Subyacente": st.column_config.TextColumn("Subyacente", width="medium"),
             "Precio": st.column_config.NumberColumn("Precio", format="%,.2f"),
             "Moneda": st.column_config.TextColumn("Moneda", width="small"),
             "EMA20": st.column_config.NumberColumn(f"EMA20 ({ema_tf})", format="%,.2f", width="small"),
@@ -212,6 +238,8 @@ def _render_ema_workspace(
             "Drawdown 52W (%)": st.column_config.NumberColumn("DD 52W", format="%.1f%%", width="small"),
             "ETFs Long": st.column_config.TextColumn("ETFs Long", width="medium"),
             "ETFs Short": st.column_config.TextColumn("ETFs Short", width="medium"),
+            "Contrato Bitunix": st.column_config.TextColumn("Bitunix", width="small"),
+            "Referencia": st.column_config.TextColumn("Referencia", width="medium"),
         },
     )
 
@@ -261,21 +289,45 @@ def render_technical_view(
     results: list[ScreenerStockResult],
     active_timeframe: str = "1D",
     active_ema_timeframe: str = "1D",
+    etf_results: Optional[list[ScreenerETFResult]] = None,
 ) -> None:
-    """Render the unified Análisis Técnico tab with separate Multi-TF RSI and EMAs spaces."""
-    section = (
-        st.segmented_control(
-            "Sección de Análisis Técnico",
-            options=["Monitor RSI (Multi-TF)", "EMAs (Multi-TF) y Drawdown 52W"],
-            default="Monitor RSI (Multi-TF)",
-            key="tech_active_subview",
-            label_visibility="collapsed",
+    """Render the unified Análisis Técnico tab with separate Multi-TF RSI and EMAs spaces for Stocks/ETFs."""
+    top_left, top_right = st.columns([2.2, 1.5], vertical_alignment="center")
+    with top_left:
+        section = (
+            st.segmented_control(
+                "Sección de Análisis Técnico",
+                options=["Monitor RSI (Multi-TF)", "EMAs (Multi-TF) y Drawdown 52W"],
+                default="Monitor RSI (Multi-TF)",
+                key="tech_active_subview",
+                label_visibility="collapsed",
+            )
+            or "Monitor RSI (Multi-TF)"
         )
-        or "Monitor RSI (Multi-TF)"
-    )
+    with top_right:
+        universe_mode = (
+            st.segmented_control(
+                "Universo técnico",
+                options=["Acciones", "ETFs", "Todos"],
+                default="Acciones",
+                key="tech_universe_mode",
+                label_visibility="collapsed",
+            )
+            or "Acciones"
+        )
 
     st.markdown("")
     if section == "Monitor RSI (Multi-TF)":
-        render_rsi_view(results=results, active_timeframe=active_timeframe)
+        render_rsi_view(
+            results=results,
+            active_timeframe=active_timeframe,
+            etf_results=etf_results,
+            universe_mode=universe_mode,
+        )
     else:
-        _render_ema_workspace(results=results, active_ema_timeframe=active_ema_timeframe)
+        _render_ema_workspace(
+            results=results,
+            active_ema_timeframe=active_ema_timeframe,
+            etf_results=etf_results,
+            universe_mode=universe_mode,
+        )

@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+from typing import Optional
+
 import altair as alt
 import pandas as pd
 import streamlit as st
 
-from core.models import ScreenerStockResult
-from core.screener import compute_rsi_summary, rsi_matrix_to_dataframe
+from core.models import ScreenerETFResult, ScreenerStockResult
+from core.screener import (
+    combined_rsi_matrix_to_dataframe,
+    compute_rsi_summary,
+    etf_rsi_matrix_to_dataframe,
+    rsi_matrix_to_dataframe,
+)
 
 
 def _style_rsi_cell(val: object) -> str:
@@ -37,22 +44,30 @@ def _style_confluence(val: object) -> str:
 def render_rsi_view(
     results: list[ScreenerStockResult],
     active_timeframe: str = "1D",
+    etf_results: Optional[list[ScreenerETFResult]] = None,
+    universe_mode: str = "Acciones",
 ) -> None:
-    """Render the dedicated Multi-Timeframe RSI Monitor (1H, 4H, 1D, 1W)."""
-    st.markdown("### Monitor RSI (14) — Multi-Temporalidad (`1H · 4H · 1D · 1W`)")
+    """Render the dedicated Multi-Timeframe RSI Monitor (1H, 4H, 1D, 1W) for Stocks, ETFs, or All."""
+    etfs_list = etf_results or []
+    scope_stocks = results if universe_mode in ("Acciones", "Todos") else []
+    scope_etfs = etfs_list if universe_mode in ("ETFs", "Todos") else []
+    scope_items: list[ScreenerStockResult | ScreenerETFResult] = list(scope_stocks) + list(scope_etfs)
+    unit_label = {"Acciones": "acciones", "ETFs": "ETFs", "Todos": "activos"}.get(universe_mode, "activos")
+
+    st.markdown(f"### Monitor RSI (14) — Multi-Temporalidad (`1H · 4H · 1D · 1W`) · *{universe_mode}*")
     st.caption(
         "Escaneo rápido de sobreventa (**≤ 30**, verde) y sobrecompra (**≥ 70**, rojo) "
-        "en temporalidades altas, junto con los ETFs **Long / Short** vinculados a cada acción."
+        "en temporalidades altas sobre el universo seleccionado."
     )
 
-    if not results:
-        st.info("No hay acciones que coincidan con los filtros laterales actuales.")
+    if not scope_items:
+        st.info(f"No hay {unit_label} que coincidan con los filtros laterales actuales.")
         return
 
     has_any_rsi = any(
         r.quote is not None
         and any(v is not None for v in (r.quote.rsi_1h, r.quote.rsi_4h, r.quote.rsi_1d, r.quote.rsi_1w))
-        for r in results
+        for r in scope_items
     )
     if not has_any_rsi:
         st.warning(
@@ -61,13 +76,13 @@ def render_rsi_view(
         )
         return
 
-    summary = compute_rsi_summary(results, timeframe=active_timeframe)
+    summary = compute_rsi_summary(scope_stocks, timeframe=active_timeframe, etf_results=scope_etfs)
 
     k1, k2, k3, k4 = st.columns(4)
     k1.metric(
         f"Sobreventa RSI {active_timeframe} (≤ 30)",
         f"{summary['oversold']}",
-        f"de {len(results)} acciones",
+        f"de {summary['total']} {unit_label}",
         delta_color="off",
     )
     k2.metric(
@@ -115,7 +130,13 @@ def render_rsi_view(
             key="rsi_tab_sort_dir",
         ) or "Menor a mayor"
 
-    matrix_df = rsi_matrix_to_dataframe(results)
+    if universe_mode == "ETFs":
+        matrix_df = etf_rsi_matrix_to_dataframe(scope_etfs)
+    elif universe_mode == "Todos":
+        matrix_df = combined_rsi_matrix_to_dataframe(scope_stocks, scope_etfs)
+    else:
+        matrix_df = rsi_matrix_to_dataframe(scope_stocks)
+
     sort_col = f"RSI {sort_tf}"
 
     if quick_mode == "Sobreventa (≤30)":
@@ -127,7 +148,7 @@ def render_rsi_view(
 
     if matrix_df.empty:
         st.info(
-            f"Ninguna acción del universo filtrado cumple el criterio **{quick_mode}** en `{sort_col}`."
+            f"Ningún activo ({unit_label}) cumple el criterio **{quick_mode}** en `{sort_col}`."
         )
         return
 
@@ -146,8 +167,14 @@ def render_rsi_view(
         hide_index=True,
         column_config={
             "Ticker": st.column_config.TextColumn("Ticker", width="small"),
+            "Tipo": st.column_config.TextColumn("Tipo", width="small"),
             "Empresa": st.column_config.TextColumn("Empresa", width="medium"),
+            "Nombre": st.column_config.TextColumn("Nombre", width="medium"),
             "Sector": st.column_config.TextColumn("Sector", width="medium"),
+            "Categoría": st.column_config.TextColumn("Categoría", width="small"),
+            "Sector / Cat.": st.column_config.TextColumn("Sector / Cat.", width="medium"),
+            "Dir/Apal.": st.column_config.TextColumn("Dir/Apal.", width="small"),
+            "Subyacente": st.column_config.TextColumn("Subyacente", width="medium"),
             "Precio": st.column_config.NumberColumn("Precio", format="%,.2f"),
             "Moneda": st.column_config.TextColumn("Moneda", width="small"),
             "Cambio 1D (%)": st.column_config.NumberColumn("1D %", format="%+.2f%%"),
@@ -158,6 +185,8 @@ def render_rsi_view(
             "Confluencia": st.column_config.TextColumn("Confluencia", width="medium"),
             "ETFs Long": st.column_config.TextColumn("ETFs Long", width="medium"),
             "ETFs Short": st.column_config.TextColumn("ETFs Short", width="medium"),
+            "Contrato Bitunix": st.column_config.TextColumn("Bitunix", width="small"),
+            "Referencia": st.column_config.TextColumn("Referencia", width="medium"),
         },
     )
 

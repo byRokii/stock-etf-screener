@@ -420,6 +420,7 @@ def classify_rsi_zone(rsi: Optional[float]) -> str:
 def compute_rsi_summary(
     results: list[ScreenerStockResult],
     timeframe: str = "1D",
+    etf_results: Optional[list[ScreenerETFResult]] = None,
 ) -> dict:
     """Compute oversold/overbought counts for the active timeframe and multi-TF confluences."""
     oversold = 0
@@ -429,7 +430,11 @@ def compute_rsi_summary(
     multi_tf_oversold = 0
     multi_tf_overbought = 0
 
-    for item in results:
+    all_items: list[ScreenerStockResult | ScreenerETFResult] = list(results)
+    if etf_results:
+        all_items.extend(etf_results)
+
+    for item in all_items:
         q = item.quote
         val = q.get_rsi(timeframe) if q else None
         if val is None:
@@ -450,6 +455,7 @@ def compute_rsi_summary(
 
     return {
         "timeframe": timeframe,
+        "total": len(all_items),
         "oversold": oversold,
         "neutral": neutral,
         "overbought": overbought,
@@ -609,6 +615,7 @@ def etfs_to_dataframe(
 def compute_ema_summary(
     results: list[ScreenerStockResult],
     timeframe: str = "1D",
+    etf_results: Optional[list[ScreenerETFResult]] = None,
 ) -> dict:
     """Summarize EMA structure and 52-week drawdown stats for the requested timeframe."""
     bullish_aligned = 0
@@ -618,7 +625,11 @@ def compute_ema_summary(
     deep_drawdown = 0
     near_highs = 0
 
-    for item in results:
+    all_items: list[ScreenerStockResult | ScreenerETFResult] = list(results)
+    if etf_results:
+        all_items.extend(etf_results)
+
+    for item in all_items:
         q = item.quote
         if q is None or q.price is None:
             continue
@@ -643,6 +654,7 @@ def compute_ema_summary(
 
     return {
         "timeframe": timeframe,
+        "total": len(all_items),
         "bullish_aligned": bullish_aligned,
         "bearish_aligned": bearish_aligned,
         "above_ema200": above_ema200,
@@ -1032,3 +1044,172 @@ def etf_catalog_to_dataframe(
         )
     return pd.DataFrame(rows)
 
+
+def etf_rsi_matrix_to_dataframe(etf_results: list[ScreenerETFResult]) -> pd.DataFrame:
+    """Build Multi-TF RSI(14) matrix specifically for ETFs."""
+    rows: list[dict] = []
+    for item in etf_results:
+        e = item.entry
+        q = item.quote
+        rows.append(
+            {
+                "Ticker": e.symbol,
+                "Nombre": e.name or e.symbol,
+                "Categoría": e.category,
+                "Dir/Apal.": f"{e.direction} {e.leverage}",
+                "Subyacente": e.underlying or "—",
+                "Precio": q.price if q else None,
+                "Moneda": q.currency if (q and q.currency) else "—",
+                "Cambio 1D (%)": q.change_pct if q else None,
+                "RSI 1H": round(q.rsi_1h, 1) if (q and q.rsi_1h is not None) else None,
+                "RSI 4H": round(q.rsi_4h, 1) if (q and q.rsi_4h is not None) else None,
+                "RSI 1D": round(q.rsi_1d, 1) if (q and q.rsi_1d is not None) else None,
+                "RSI 1W": round(q.rsi_1w, 1) if (q and q.rsi_1w is not None) else None,
+                "Confluencia": _describe_rsi_confluence(q),
+                "Contrato Bitunix": e.bitunix_ticker or "—",
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def combined_rsi_matrix_to_dataframe(
+    stock_results: list[ScreenerStockResult],
+    etf_results: list[ScreenerETFResult],
+) -> pd.DataFrame:
+    """Build unified Multi-TF RSI(14) matrix combining underlying stocks and ETFs."""
+    rows: list[dict] = []
+    for item in stock_results:
+        q = item.quote
+        etf_tags = [f"{e.definition.symbol} ({e.definition.direction[0]} {e.definition.leverage})" for e in item.etfs]
+        rows.append(
+            {
+                "Ticker": item.entry.ticker,
+                "Tipo": "Acción",
+                "Nombre": item.entry.name,
+                "Sector / Cat.": item.entry.sector,
+                "Precio": q.price if q else None,
+                "Moneda": q.currency if (q and q.currency) else "—",
+                "Cambio 1D (%)": q.change_pct if q else None,
+                "RSI 1H": round(q.rsi_1h, 1) if (q and q.rsi_1h is not None) else None,
+                "RSI 4H": round(q.rsi_4h, 1) if (q and q.rsi_4h is not None) else None,
+                "RSI 1D": round(q.rsi_1d, 1) if (q and q.rsi_1d is not None) else None,
+                "RSI 1W": round(q.rsi_1w, 1) if (q and q.rsi_1w is not None) else None,
+                "Confluencia": _describe_rsi_confluence(q),
+                "Referencia": ", ".join(etf_tags) if etf_tags else "—",
+            }
+        )
+    for item in etf_results:
+        e = item.entry
+        q = item.quote
+        ref = f"{e.direction} {e.leverage}" + (f" · {e.underlying}" if e.underlying else "")
+        rows.append(
+            {
+                "Ticker": e.symbol,
+                "Tipo": "ETF",
+                "Nombre": e.name or e.symbol,
+                "Sector / Cat.": e.category,
+                "Precio": q.price if q else None,
+                "Moneda": q.currency if (q and q.currency) else "—",
+                "Cambio 1D (%)": q.change_pct if q else None,
+                "RSI 1H": round(q.rsi_1h, 1) if (q and q.rsi_1h is not None) else None,
+                "RSI 4H": round(q.rsi_4h, 1) if (q and q.rsi_4h is not None) else None,
+                "RSI 1D": round(q.rsi_1d, 1) if (q and q.rsi_1d is not None) else None,
+                "RSI 1W": round(q.rsi_1w, 1) if (q and q.rsi_1w is not None) else None,
+                "Confluencia": _describe_rsi_confluence(q),
+                "Referencia": ref,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def etf_ema_matrix_to_dataframe(
+    etf_results: list[ScreenerETFResult],
+    timeframe: str = "1D",
+) -> pd.DataFrame:
+    """Build dedicated Multi-TF EMA (20/50/200) and 52W drawdown dataframe for ETFs."""
+    rows: list[dict] = []
+    for item in etf_results:
+        e = item.entry
+        q = item.quote
+        e20, e50, e200 = q.get_emas(timeframe) if q else (None, None, None)
+        rows.append(
+            {
+                "Ticker": e.symbol,
+                "Nombre": e.name or e.symbol,
+                "Categoría": e.category,
+                "Dir/Apal.": f"{e.direction} {e.leverage}",
+                "Subyacente": e.underlying or "—",
+                "Precio": q.price if q else None,
+                "Moneda": q.currency if (q and q.currency) else "—",
+                "EMA20": round(e20, 2) if e20 is not None else None,
+                "Δ EMA20 (%)": q.get_ema_distance_pct(20, timeframe) if q else None,
+                "EMA50": round(e50, 2) if e50 is not None else None,
+                "Δ EMA50 (%)": q.get_ema_distance_pct(50, timeframe) if q else None,
+                "EMA200": round(e200, 2) if e200 is not None else None,
+                "Δ EMA200 (%)": q.get_ema_distance_pct(200, timeframe) if q else None,
+                "Estructura": q.get_ema_trend_label(timeframe) if q else "N/D",
+                "Máx 52W": round(q.high_52w, 2) if (q and q.high_52w is not None) else None,
+                "Drawdown 52W (%)": q.drawdown_52w_pct if q else None,
+                "Contrato Bitunix": e.bitunix_ticker or "—",
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def combined_ema_matrix_to_dataframe(
+    stock_results: list[ScreenerStockResult],
+    etf_results: list[ScreenerETFResult],
+    timeframe: str = "1D",
+) -> pd.DataFrame:
+    """Build unified Multi-TF EMA (20/50/200) and 52W drawdown dataframe combining stocks and ETFs."""
+    rows: list[dict] = []
+    for item in stock_results:
+        q = item.quote
+        e20, e50, e200 = q.get_emas(timeframe) if q else (None, None, None)
+        etf_tags = [f"{e.definition.symbol} ({e.definition.direction[0]} {e.definition.leverage})" for e in item.etfs]
+        rows.append(
+            {
+                "Ticker": item.entry.ticker,
+                "Tipo": "Acción",
+                "Nombre": item.entry.name,
+                "Sector / Cat.": item.entry.sector,
+                "Precio": q.price if q else None,
+                "Moneda": q.currency if (q and q.currency) else "—",
+                "EMA20": round(e20, 2) if e20 is not None else None,
+                "Δ EMA20 (%)": q.get_ema_distance_pct(20, timeframe) if q else None,
+                "EMA50": round(e50, 2) if e50 is not None else None,
+                "Δ EMA50 (%)": q.get_ema_distance_pct(50, timeframe) if q else None,
+                "EMA200": round(e200, 2) if e200 is not None else None,
+                "Δ EMA200 (%)": q.get_ema_distance_pct(200, timeframe) if q else None,
+                "Estructura": q.get_ema_trend_label(timeframe) if q else "N/D",
+                "Máx 52W": round(q.high_52w, 2) if (q and q.high_52w is not None) else None,
+                "Drawdown 52W (%)": q.drawdown_52w_pct if q else None,
+                "Referencia": ", ".join(etf_tags) if etf_tags else "—",
+            }
+        )
+    for item in etf_results:
+        e = item.entry
+        q = item.quote
+        e20, e50, e200 = q.get_emas(timeframe) if q else (None, None, None)
+        ref = f"{e.direction} {e.leverage}" + (f" · {e.underlying}" if e.underlying else "")
+        rows.append(
+            {
+                "Ticker": e.symbol,
+                "Tipo": "ETF",
+                "Nombre": e.name or e.symbol,
+                "Sector / Cat.": e.category,
+                "Precio": q.price if q else None,
+                "Moneda": q.currency if (q and q.currency) else "—",
+                "EMA20": round(e20, 2) if e20 is not None else None,
+                "Δ EMA20 (%)": q.get_ema_distance_pct(20, timeframe) if q else None,
+                "EMA50": round(e50, 2) if e50 is not None else None,
+                "Δ EMA50 (%)": q.get_ema_distance_pct(50, timeframe) if q else None,
+                "EMA200": round(e200, 2) if e200 is not None else None,
+                "Δ EMA200 (%)": q.get_ema_distance_pct(200, timeframe) if q else None,
+                "Estructura": q.get_ema_trend_label(timeframe) if q else "N/D",
+                "Máx 52W": round(q.high_52w, 2) if (q and q.high_52w is not None) else None,
+                "Drawdown 52W (%)": q.drawdown_52w_pct if q else None,
+                "Referencia": ref,
+            }
+        )
+    return pd.DataFrame(rows)

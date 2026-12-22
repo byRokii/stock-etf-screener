@@ -17,7 +17,7 @@ from core.cache import MarketCache
 from core.catalog import CatalogManager, SettingsManager
 from core.exporter import export_to_csv, export_to_markdown
 from core.fetcher import MarketDataService
-from core.screener import compute_kpis, results_to_dataframe, screen_stocks
+from core.screener import compute_kpis, results_to_dataframe, screen_etfs, screen_stocks
 from ui.detail_panel import render_detail_panel
 from ui.earnings_view import render_earnings_view
 from ui.etf_screener_view import render_etf_screener_view
@@ -624,10 +624,16 @@ def main() -> None:
         )
 
     with tab_tech:
+        tech_etf_results = screen_etfs(
+            etf_entries=etf_catalog,
+            quotes=quotes,
+            filters=filters,
+        )
         render_technical_view(
             results=results,
             active_timeframe=rsi_tf,
             active_ema_timeframe=ema_tf,
+            etf_results=tech_etf_results,
         )
 
     with tab_earnings:

@@ -333,3 +333,73 @@ def test_multi_tf_emas_filtering_cache_and_matrix(tmp_path: Path) -> None:
     df_1w = ema_matrix_to_dataframe(all_res, timeframe="1W")
     assert df_1h.iloc[0]["EMA200"] == 130.0
     assert df_1w.iloc[0]["EMA200"] == 137.0
+
+
+def test_etf_and_combined_technical_matrices() -> None:
+    """Verify Análisis Técnico RSI/EMA summaries and matrices work on ETFs and combined Stocks+ETFs."""
+    from core.models import ETFCatalogEntry
+    from core.screener import (
+        combined_ema_matrix_to_dataframe,
+        combined_rsi_matrix_to_dataframe,
+        compute_ema_summary,
+        compute_rsi_summary,
+        etf_ema_matrix_to_dataframe,
+        etf_rsi_matrix_to_dataframe,
+        screen_etfs,
+    )
+
+    stock_entry = StockCatalogEntry(ticker="MSTR", name="Strategy", sector="Equities", etfs=[])
+    etf_entry = ETFCatalogEntry(
+        symbol="MSTU",
+        name="T-REX 2X Long MSTR",
+        category="Single-Stock",
+        type="Single-Stock",
+        leverage="2x",
+        direction="Long",
+        daily_reset=True,
+        underlying="MSTR",
+        bitunix_ticker="MSTUUSDT",
+    )
+    quotes = {
+        "MSTR": MarketQuote(symbol="MSTR", price=300.0, rsi_1d=55.0, ema_20=290.0, ema_50=280.0, ema_200=250.0),
+        "MSTU": MarketQuote(
+            symbol="MSTU",
+            asset_kind="etf",
+            price=4.5,
+            rsi_1h=25.0,
+            rsi_1d=28.0,
+            ema_20_4h=5.0,
+            ema_50_4h=6.0,
+            ema_200_4h=8.0,
+            ema_20=5.2,
+            ema_50=6.5,
+            ema_200=9.0,
+            high_52w=20.0,
+        ),
+    }
+
+    stock_res = screen_stocks([stock_entry], quotes)
+    etf_res = screen_etfs([etf_entry], quotes)
+
+    rsi_sum_etf = compute_rsi_summary([], timeframe="1D", etf_results=etf_res)
+    assert rsi_sum_etf["total"] == 1
+    assert rsi_sum_etf["oversold"] == 1
+    assert rsi_sum_etf["multi_tf_oversold"] == 1
+
+    ema_sum_both = compute_ema_summary(stock_res, timeframe="1D", etf_results=etf_res)
+    assert ema_sum_both["total"] == 2
+    assert ema_sum_both["bullish_aligned"] == 1  # MSTR
+    assert ema_sum_both["bearish_aligned"] == 1  # MSTU
+
+    etf_rsi_df = etf_rsi_matrix_to_dataframe(etf_res)
+    assert list(etf_rsi_df["Ticker"]) == ["MSTU"]
+    assert list(etf_rsi_df["Contrato Bitunix"]) == ["MSTUUSDT"]
+
+    etf_ema_df = etf_ema_matrix_to_dataframe(etf_res, timeframe="4H")
+    assert etf_ema_df.iloc[0]["EMA200"] == 8.0
+
+    comb_rsi_df = combined_rsi_matrix_to_dataframe(stock_res, etf_res)
+    assert list(comb_rsi_df["Tipo"]) == ["Acción", "ETF"]
+
+    comb_ema_df = combined_ema_matrix_to_dataframe(stock_res, etf_res, timeframe="1D")
+    assert list(comb_ema_df["Ticker"]) == ["MSTR", "MSTU"]
