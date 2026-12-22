@@ -6,8 +6,8 @@ import csv
 import io
 from typing import Optional
 
-from core.models import ScreenerStockResult
-from core.screener import compute_kpis, resolve_earnings_info
+from core.models import ScreenerETFResult, ScreenerStockResult
+from core.screener import compute_etf_kpis, compute_kpis, resolve_earnings_info
 
 
 def _fmt_price(val: Optional[float]) -> str:
@@ -204,4 +204,152 @@ def export_to_markdown(
 
         lines.append("| " + " | ".join(row_cells) + " |")
 
+    return "\n".join(lines) + "\n"
+
+
+def export_etfs_to_csv(
+    results: list[ScreenerETFResult],
+    rsi_timeframe: str = "1D",
+    ema_timeframe: str = "1D",
+) -> str:
+    """Export filtered ETF screener results to UTF-8 CSV string."""
+    output = io.StringIO()
+    fieldnames = [
+        "symbol",
+        "name",
+        "category",
+        "underlying",
+        "direction",
+        "leverage",
+        "daily_reset",
+        "price",
+        "currency",
+        "change_pct",
+        "premarket_change_pct",
+        "rvol",
+        f"rsi_{rsi_timeframe.lower()}",
+        f"dist_ema20_{ema_timeframe.lower()}_pct",
+        f"dist_ema50_{ema_timeframe.lower()}_pct",
+        f"dist_ema200_{ema_timeframe.lower()}_pct",
+        "drawdown_52w_pct",
+        "dollar_volume",
+        "perf_1w",
+        "perf_1m",
+        "is_liquid",
+        "bitunix_ticker",
+    ]
+    writer = csv.DictWriter(output, fieldnames=fieldnames)
+    writer.writeheader()
+    for item in results:
+        e = item.entry
+        q = item.quote
+        rsi_val = q.get_rsi(rsi_timeframe) if q else None
+        writer.writerow(
+            {
+                "symbol": e.symbol,
+                "name": e.name,
+                "category": e.category,
+                "underlying": e.underlying,
+                "direction": e.direction,
+                "leverage": e.leverage,
+                "daily_reset": e.daily_reset,
+                "price": round(q.price, 4) if (q and q.price is not None) else "",
+                "currency": q.currency if (q and q.currency) else "",
+                "change_pct": round(q.change_pct, 2) if (q and q.change_pct is not None) else "",
+                "premarket_change_pct": (
+                    round(q.premarket_change_pct, 2)
+                    if (q and q.premarket_change_pct is not None)
+                    else ""
+                ),
+                "rvol": round(q.rvol, 2) if (q and q.rvol is not None) else "",
+                f"rsi_{rsi_timeframe.lower()}": round(rsi_val, 1) if rsi_val is not None else "",
+                f"dist_ema20_{ema_timeframe.lower()}_pct": (
+                    q.get_ema_distance_pct(20, ema_timeframe) if q else ""
+                )
+                or "",
+                f"dist_ema50_{ema_timeframe.lower()}_pct": (
+                    q.get_ema_distance_pct(50, ema_timeframe) if q else ""
+                )
+                or "",
+                f"dist_ema200_{ema_timeframe.lower()}_pct": (
+                    q.get_ema_distance_pct(200, ema_timeframe) if q else ""
+                )
+                or "",
+                "drawdown_52w_pct": q.drawdown_52w_pct if (q and q.drawdown_52w_pct is not None) else "",
+                "dollar_volume": (
+                    round(q.effective_dollar_volume, 2)
+                    if (q and q.effective_dollar_volume is not None)
+                    else ""
+                ),
+                "perf_1w": round(q.perf_1w, 2) if (q and q.perf_1w is not None) else "",
+                "perf_1m": round(q.perf_1m, 2) if (q and q.perf_1m is not None) else "",
+                "is_liquid": item.is_liquid,
+                "bitunix_ticker": e.bitunix_ticker or "",
+            }
+        )
+    return output.getvalue()
+
+
+def export_etfs_to_markdown(
+    results: list[ScreenerETFResult],
+    last_updated: Optional[str] = None,
+    rsi_timeframe: str = "1D",
+    ema_timeframe: str = "1D",
+) -> str:
+    """Export filtered ETF screener results as clean Markdown."""
+    kpis = compute_etf_kpis(results)
+    lines: list[str] = ["## Screener de ETFs — Resumen Filtrado", ""]
+    meta_parts = [
+        f"**ETFs:** {kpis['filtered_etfs']} ({kpis['leveraged_etfs']} apalancados/inversos)",
+        f"**Líquidos:** {kpis['liquid_etfs']}",
+        f"**RVOL >= 1.5:** {kpis['high_rvol']}",
+    ]
+    if last_updated:
+        meta_parts.append(f"**Actualizado:** `{last_updated}`")
+    lines.append(" | ".join(meta_parts))
+    lines.append("")
+
+    if not results:
+        lines.append("_No hay ETFs que coincidan con los filtros actuales._")
+        return "\n".join(lines) + "\n"
+
+    headers = [
+        "ETF",
+        "Categoría",
+        "Subyacente",
+        "Dir/Apal.",
+        "Precio",
+        "1D %",
+        "RVOL",
+        f"RSI ({rsi_timeframe})",
+        f"Δ EMA200 ({ema_timeframe})",
+        "DD 52W",
+        "Bitunix",
+    ]
+    lines.append("| " + " | ".join(headers) + " |")
+    lines.append("| " + " | ".join(["---"] * len(headers)) + " |")
+
+    for item in results:
+        e = item.entry
+        q = item.quote
+        rsi_val = q.get_rsi(rsi_timeframe) if q else None
+        lines.append(
+            "| "
+            + " | ".join(
+                [
+                    f"**{e.symbol}**",
+                    e.category,
+                    e.underlying or "—",
+                    f"{e.direction} {e.leverage}",
+                    _fmt_price(q.price if q else None),
+                    _fmt_pct(q.change_pct if q else None),
+                    _fmt_rvol(q.rvol if q else None),
+                    f"{rsi_val:.1f}" if rsi_val is not None else "N/D",
+                    _fmt_pct(q.get_ema_distance_pct(200, ema_timeframe) if q else None),
+                    _fmt_pct(q.drawdown_52w_pct if q else None),
+                    e.bitunix_ticker or "—",
+                ]
+            )
+            + " |"
+        )
     return "\n".join(lines) + "\n"

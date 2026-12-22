@@ -231,6 +231,7 @@ def render_settings_view(
                         attempt_remote_sync=False,
                     )
                     st.session_state["catalog_entries"] = entries
+                    st.session_state["etf_catalog"] = list(catalog_manager.last_etf_catalog)
                     st.session_state["catalog_sync_result"] = res
                     st.success(f"Ticker {new_entry.ticker} guardado y fusionado en el catálogo.")
                     st.rerun()
@@ -253,6 +254,7 @@ def render_settings_view(
                         attempt_remote_sync=False,
                     )
                     st.session_state["catalog_entries"] = entries
+                    st.session_state["etf_catalog"] = list(catalog_manager.last_etf_catalog)
                     st.session_state["catalog_sync_result"] = res
                     st.rerun()
 
@@ -287,6 +289,7 @@ def render_settings_view(
                     attempt_remote_sync=False,
                 )
                 st.session_state["catalog_entries"] = entries
+                st.session_state["etf_catalog"] = list(catalog_manager.last_etf_catalog)
                 st.session_state["catalog_sync_result"] = res
                 st.success(f"JSON validado y aplicado ({count} registros procesados).")
                 st.rerun()

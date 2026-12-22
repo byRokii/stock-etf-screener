@@ -13,8 +13,10 @@ import pandas as pd
 from core.models import (
     EarningsInfo,
     EnrichedETF,
+    ETFCatalogEntry,
     ETFDefinition,
     MarketQuote,
+    ScreenerETFResult,
     ScreenerFilters,
     ScreenerStockResult,
     StockCatalogEntry,
@@ -808,4 +810,225 @@ def build_earnings_calendar_entries(
 
     events.sort(key=lambda ev: (ev["date_obj"], ev["ticker"]))
     return events
+
+
+def screen_etfs(
+    etf_entries: list[ETFCatalogEntry],
+    quotes: dict[str, MarketQuote],
+    filters: Optional[ScreenerFilters] = None,
+    categories: Optional[list[str]] = None,
+    directions: Optional[list[str]] = None,
+    leverages: Optional[list[str]] = None,
+) -> list[ScreenerETFResult]:
+    """Screen all catalog ETFs (linked Single-Stock + standalone Sector/Index/Bond/Vol) against local cache."""
+    active_filters = filters or ScreenerFilters()
+    query = active_filters.search_query.strip().lower()
+    selected_platforms = set(active_filters.tradable_on)
+
+    # Allow workspace-level category/direction/leverage overrides or fall back to sidebar filters
+    selected_categories = set(categories or [])
+    selected_directions = set(directions) if directions is not None else set(active_filters.etf_directions)
+    selected_leverages = set(leverages) if leverages is not None else set(active_filters.etf_leverages)
+
+    results: list[ScreenerETFResult] = []
+    for entry in etf_entries:
+        if query:
+            haystack = " ".join(
+                [
+                    entry.symbol.lower(),
+                    entry.name.lower(),
+                    entry.category.lower(),
+                    (entry.sub_segment or "").lower(),
+                    (entry.issuer or "").lower(),
+                    entry.underlying.lower(),
+                    " ".join(s.lower() for s in entry.linked_stocks),
+                    (entry.bitunix_ticker or "").lower(),
+                ]
+            )
+            if query not in haystack:
+                continue
+
+        if selected_categories and entry.category not in selected_categories:
+            continue
+        if selected_directions and entry.direction not in selected_directions:
+            continue
+        if selected_leverages and entry.leverage not in selected_leverages:
+            continue
+        if selected_platforms and not any(p in selected_platforms for p in entry.tradable_on):
+            continue
+
+        etf_quote = quotes.get(entry.symbol)
+
+        if not _matches_numeric_bounds(
+            etf_quote.price if etf_quote else None,
+            active_filters.min_price,
+            active_filters.max_price,
+        ):
+            continue
+        if not _matches_numeric_bounds(
+            etf_quote.change_pct if etf_quote else None,
+            active_filters.min_change_pct,
+            active_filters.max_change_pct,
+        ):
+            continue
+        if not _matches_numeric_bounds(
+            etf_quote.premarket_change_pct if etf_quote else None,
+            active_filters.min_premarket_pct,
+            active_filters.max_premarket_pct,
+        ):
+            continue
+        if not _matches_numeric_bounds(
+            etf_quote.rvol if etf_quote else None,
+            active_filters.min_rvol,
+            None,
+        ):
+            continue
+
+        # Multi-TF RSI filter on the ETF itself
+        rsi_val = etf_quote.get_rsi(active_filters.rsi_timeframe) if etf_quote else None
+        if active_filters.rsi_zone != "Todas":
+            if rsi_val is None:
+                continue
+            if active_filters.rsi_zone == "Sobreventa (<=30)" and rsi_val > 30.0:
+                continue
+            if active_filters.rsi_zone == "Neutral (30-70)" and not (30.0 < rsi_val < 70.0):
+                continue
+            if active_filters.rsi_zone == "Sobrecompra (>=70)" and rsi_val < 70.0:
+                continue
+        if not _matches_numeric_bounds(rsi_val, active_filters.min_rsi, active_filters.max_rsi):
+            continue
+
+        # Multi-TF EMA and 52W drawdown filter on the ETF
+        if not _matches_ema_position(
+            etf_quote,
+            active_filters.ema_position,
+            timeframe=active_filters.ema_timeframe,
+        ):
+            continue
+        if not _matches_numeric_bounds(
+            etf_quote.drawdown_52w_pct if etf_quote else None,
+            active_filters.min_drawdown_52w_pct,
+            active_filters.max_drawdown_52w_pct,
+        ):
+            continue
+
+        is_liquid, reasons = evaluate_etf_liquidity(
+            etf_quote=etf_quote,
+            min_avg_volume=active_filters.min_etf_avg_volume,
+            min_dollar_volume=active_filters.min_etf_dollar_volume,
+        )
+        if active_filters.hide_illiquid_etfs and not is_liquid:
+            continue
+
+        # Compute volatility decay against proxy/underlying quote when available
+        decay_rows: list[VolatilityDecayRow] = []
+        if entry.daily_reset and entry.proxy_symbol and entry.proxy_symbol != entry.symbol:
+            proxy_quote = quotes.get(entry.proxy_symbol)
+            if proxy_quote is not None:
+                etf_def = ETFDefinition(
+                    symbol=entry.symbol,
+                    type=entry.type,
+                    leverage=entry.leverage,
+                    direction=entry.direction,
+                    daily_reset=entry.daily_reset,
+                )
+                decay_rows = compute_volatility_decay(
+                    stock_quote=proxy_quote,
+                    etf_def=etf_def,
+                    etf_quote=etf_quote,
+                )
+
+        results.append(
+            ScreenerETFResult(
+                entry=entry,
+                quote=etf_quote,
+                is_liquid=is_liquid,
+                illiquidity_reasons=reasons,
+                volatility_decay=decay_rows,
+            )
+        )
+
+    results.sort(
+        key=lambda r: (
+            r.quote.change_pct is not None if r.quote else False,
+            r.quote.change_pct if (r.quote and r.quote.change_pct is not None) else -9999.0,
+        ),
+        reverse=True,
+    )
+    return results
+
+
+def compute_etf_kpis(results: list[ScreenerETFResult]) -> dict:
+    """Compute top-level KPI summary metrics for the standalone ETF Screener view."""
+    total = len(results)
+    leveraged = sum(1 for r in results if abs(r.entry.leverage_factor) > 1.0 or r.entry.direction == "Short")
+    liquid = sum(1 for r in results if r.is_liquid)
+    high_rvol = 0
+    gainer: Optional[tuple[str, float]] = None
+    loser: Optional[tuple[str, float]] = None
+
+    for item in results:
+        q = item.quote
+        if q is None:
+            continue
+        if q.change_pct is not None:
+            if gainer is None or q.change_pct > gainer[1]:
+                gainer = (item.entry.symbol, q.change_pct)
+            if loser is None or q.change_pct < loser[1]:
+                loser = (item.entry.symbol, q.change_pct)
+        if q.rvol is not None and q.rvol >= 1.5:
+            high_rvol += 1
+
+    return {
+        "filtered_etfs": total,
+        "leveraged_etfs": leveraged,
+        "unleveraged_etfs": total - leveraged,
+        "liquid_etfs": liquid,
+        "illiquid_etfs": total - liquid,
+        "top_gainer": gainer,
+        "top_loser": loser,
+        "high_rvol": high_rvol,
+    }
+
+
+def etf_catalog_to_dataframe(
+    results: list[ScreenerETFResult],
+    rsi_timeframe: str = "1D",
+    ema_timeframe: str = "1D",
+) -> pd.DataFrame:
+    """Convert screened ETF catalog results into a rich tabular DataFrame."""
+    rsi_col = f"RSI ({rsi_timeframe})"
+    rows: list[dict] = []
+    for item in results:
+        e = item.entry
+        q = item.quote
+        rsi_val = q.get_rsi(rsi_timeframe) if q else None
+        liq_badge = "OK" if item.is_liquid else f"⚠ Baja liq."
+        rows.append(
+            {
+                "ETF": e.symbol,
+                "Nombre": e.name or e.symbol,
+                "Categoría": e.category,
+                "Subyacente": e.underlying or "—",
+                "Dirección": e.direction,
+                "Apalanc.": e.leverage,
+                "Daily Reset": "Sí" if e.daily_reset else "No",
+                "Precio": q.price if q else None,
+                "Moneda": q.currency if (q and q.currency) else "—",
+                "Cambio 1D (%)": q.change_pct if q else None,
+                "Pre-Market (%)": q.premarket_change_pct if q else None,
+                "RVOL": q.rvol if q else None,
+                rsi_col: round(rsi_val, 1) if rsi_val is not None else None,
+                "Dist. EMA20 (%)": q.get_ema_distance_pct(20, ema_timeframe) if q else None,
+                "Dist. EMA50 (%)": q.get_ema_distance_pct(50, ema_timeframe) if q else None,
+                "Dist. EMA200 (%)": q.get_ema_distance_pct(200, ema_timeframe) if q else None,
+                "Drawdown 52W (%)": q.drawdown_52w_pct if q else None,
+                "Vol. Monetario": q.effective_dollar_volume if q else None,
+                "1W (%)": q.perf_1w if q else None,
+                "1M (%)": q.perf_1m if q else None,
+                "Liquidez": liq_badge,
+                "Contrato Bitunix": e.bitunix_ticker or "—",
+            }
+        )
+    return pd.DataFrame(rows)
 

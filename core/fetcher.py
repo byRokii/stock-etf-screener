@@ -16,7 +16,14 @@ import requests
 
 from core.cache import MarketCache
 from core.catalog import CatalogManager
-from core.models import EarningsInfo, MarketQuote, NewsItem, StockCatalogEntry, utc_now_iso
+from core.models import (
+    EarningsInfo,
+    ETFCatalogEntry,
+    MarketQuote,
+    NewsItem,
+    StockCatalogEntry,
+    utc_now_iso,
+)
 
 TRADINGVIEW_SCANNER_BASE = "https://scanner.tradingview.com"
 TRADINGVIEW_SCANNER_URL = f"{TRADINGVIEW_SCANNER_BASE}/america/scan"
@@ -793,9 +800,12 @@ class MarketDataService:
         catalog_entries: list[StockCatalogEntry],
         finnhub_api_key: str = "",
         include_finnhub: bool = True,
+        etf_catalog: Optional[list[ETFCatalogEntry]] = None,
     ) -> RefreshReport:
         """Fetch latest TradingView technicals + real-time Yahoo prices (and optional Finnhub)."""
-        stock_symbols, etf_symbols = CatalogManager.extract_symbols(catalog_entries)
+        stock_symbols, etf_symbols = CatalogManager.extract_symbols(
+            catalog_entries, etf_catalog=etf_catalog
+        )
         errors: list[str] = []
         quotes_fetched = 0
         realtime_overlaid = 0
@@ -848,13 +858,16 @@ class MarketDataService:
     def refresh_live_prices_only(
         self,
         catalog_entries: list[StockCatalogEntry],
+        etf_catalog: Optional[list[ETFCatalogEntry]] = None,
     ) -> RefreshReport:
         """Ultra-fast (~0.3s) real-time price/volume refresh over cached TradingView technicals.
 
         Falls back automatically to a full TradingView + Yahoo refresh if the local cache
         does not yet contain quotes for the catalog.
         """
-        stock_symbols, etf_symbols = CatalogManager.extract_symbols(catalog_entries)
+        stock_symbols, etf_symbols = CatalogManager.extract_symbols(
+            catalog_entries, etf_catalog=etf_catalog
+        )
         expected_symbols = set(stock_symbols) | set(etf_symbols)
         cached_map = self.cache.get_all_quotes()
         cached_quotes = [q for sym, q in cached_map.items() if sym in expected_symbols]
@@ -864,6 +877,7 @@ class MarketDataService:
                 catalog_entries=catalog_entries,
                 finnhub_api_key="",
                 include_finnhub=False,
+                etf_catalog=etf_catalog,
             )
 
         errors: list[str] = []
@@ -889,6 +903,7 @@ class MarketDataService:
             catalog_entries=catalog_entries,
             finnhub_api_key="",
             include_finnhub=False,
+            etf_catalog=etf_catalog,
         )
         if errors and not report.success:
             report.errors = errors + report.errors

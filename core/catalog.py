@@ -14,6 +14,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from core.models import (
     CatalogSyncResult,
+    ETFCatalogEntry,
     ETFDefinition,
     StockCatalogEntry,
     UserSettings,
@@ -29,6 +30,18 @@ _STOCK_CATEGORY_TO_SECTOR = {
     "semiconductor_adjacent": "Semiconductors Adjacent",
 }
 
+_ETF_CATEGORY_LABELS = {
+    "single_stock_leveraged": "Single-Stock",
+    "sector_1x": "Sectorial",
+    "sector_leveraged": "Sectorial",
+    "index_1x": "Índice",
+    "index_leveraged": "Índice",
+    "thematic_1x": "Temático",
+    "country_leveraged": "País",
+    "fixed_income_leveraged": "Bonos",
+    "volatility_leveraged": "Volatilidad",
+}
+
 
 def _map_etf_type(category: str) -> str:
     cat = (category or "").strip().lower()
@@ -37,6 +50,17 @@ def _map_etf_type(category: str) -> str:
     if any(cat.startswith(prefix) for prefix in ("index", "country", "fixed_income", "volatility")):
         return "Index"
     return "Sector"
+
+
+def _map_etf_category_label(category: str, etf_type: str = "Sector") -> str:
+    cat = (category or "").strip().lower()
+    if cat in _ETF_CATEGORY_LABELS:
+        return _ETF_CATEGORY_LABELS[cat]
+    if etf_type == "Single-Stock":
+        return "Single-Stock"
+    if etf_type == "Index":
+        return "Índice"
+    return "Sectorial"
 
 
 def _map_etf_definition(raw_etf: dict) -> ETFDefinition:
@@ -149,7 +173,7 @@ def _parse_relational_catalog_v12(payload: dict) -> list[StockCatalogEntry]:
         )
         seen_tickers.add(symbol)
 
-    # Also include public equity underlyings that have single-stock ETFs (e.g. TSLA->TSLL, MSTR->MSTU)
+    # Also include public equity underlyings that have single-stock ETFs (e.g. TSLA->TSLL, MSTR->MSTU, ANT->ANUU)
     for uid, u_data in raw_underlyings.items():
         if not isinstance(u_data, dict):
             continue
@@ -158,15 +182,17 @@ def _parse_relational_catalog_v12(payload: dict) -> list[StockCatalogEntry]:
         ticker = str(uid).strip().upper()
         if not ticker or ticker in seen_tickers or "." in ticker:
             continue
-        # Only include when there are single-stock linked ETFs and it's a listed US/public ticker
         etf_keys = [str(k).strip().upper() for k in (u_data.get("linked_etfs") or []) if k]
         etf_keys.extend(relations_by_uid.get(ticker, []))
         etf_defs = []
         seen_etf_syms = set()
+        has_exchange_etf = False
         for key in etf_keys:
             raw_etf = etfs_by_key.get(key)
             if not raw_etf:
                 continue
+            if raw_etf.get("ticker_bitunix"):
+                has_exchange_etf = True
             etf_def = _map_etf_definition(raw_etf)
             if etf_def.symbol not in seen_etf_syms:
                 seen_etf_syms.add(etf_def.symbol)
@@ -174,8 +200,10 @@ def _parse_relational_catalog_v12(payload: dict) -> list[StockCatalogEntry]:
         if not etf_defs:
             continue
         platforms = ["NASDAQ"] if str(u_data.get("market") or "").upper() == "US" else []
-        if default_exchange and u_data.get("in_bitunix_catalog"):
-            platforms.append(default_exchange)
+        # Include default exchange (e.g. Bitunix) when the underlying OR any linked ETF trades there
+        if default_exchange and (u_data.get("in_bitunix_catalog") or has_exchange_etf):
+            if default_exchange not in platforms:
+                platforms.append(default_exchange)
         entries.append(
             StockCatalogEntry(
                 ticker=ticker,
@@ -191,6 +219,134 @@ def _parse_relational_catalog_v12(payload: dict) -> list[StockCatalogEntry]:
     if not entries:
         raise ValueError("Relational catalog produced no valid stock entries")
     return entries
+
+
+def extract_etf_catalog(
+    payload: object,
+    stock_entries: list[StockCatalogEntry],
+) -> list[ETFCatalogEntry]:
+    """Extract the full deduplicated ETF catalog (both linked Single-Stock and standalone Index/Sector/Macro ETFs)."""
+    etf_map: dict[str, ETFCatalogEntry] = {}
+    ordered_syms: list[str] = []
+
+    # Map ETF symbol -> linked stock tickers from the merged stock catalog
+    linked_stocks_by_etf: dict[str, list[str]] = {}
+    for stock in stock_entries:
+        for etf_def in stock.etfs:
+            linked_stocks_by_etf.setdefault(etf_def.symbol, [])
+            if stock.ticker not in linked_stocks_by_etf[etf_def.symbol]:
+                linked_stocks_by_etf[etf_def.symbol].append(stock.ticker)
+
+    # 1. Relational v1.2+ catalog: extract all ETFs directly from payload['etfs']
+    if isinstance(payload, dict) and isinstance(payload.get("etfs"), list):
+        metadata = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+        default_exchange = str(metadata.get("exchange") or "").strip()
+        raw_underlyings = (
+            payload.get("underlyings") if isinstance(payload.get("underlyings"), dict) else {}
+        )
+        bitunix_to_symbol: dict[str, str] = {}
+        for s_item in payload.get("stocks") or []:
+            if isinstance(s_item, dict):
+                bt = str(s_item.get("ticker_bitunix") or "").strip().upper()
+                sym = str(s_item.get("symbol") or "").strip().upper()
+                if bt and sym:
+                    bitunix_to_symbol[bt] = sym
+        for e_item in payload.get("etfs") or []:
+            if isinstance(e_item, dict):
+                bt = str(e_item.get("ticker_bitunix") or "").strip().upper()
+                sym = str(e_item.get("symbol") or "").strip().upper()
+                if bt and sym:
+                    bitunix_to_symbol[bt] = sym
+
+        for raw_etf in payload["etfs"]:
+            if not isinstance(raw_etf, dict):
+                continue
+            sym = str(raw_etf.get("symbol") or "").strip().upper()
+            if not sym:
+                continue
+            etf_def = _map_etf_definition(raw_etf)
+            raw_cat = str(raw_etf.get("category") or "")
+            cat_label = _map_etf_category_label(raw_cat, etf_def.type)
+
+            uid = str(raw_etf.get("underlying_id") or "").strip()
+            u_info = raw_underlyings.get(uid) if isinstance(raw_underlyings.get(uid), dict) else {}
+            u_name = str(u_info.get("name") or "").strip()
+            underlying_label = f"{uid} — {u_name}" if (uid and u_name and uid != u_name) else (u_name or uid)
+
+            # Determine proxy ticker in our market universe for volatility decay (e.g. MSTR, NVDA, SOXX, QQQ)
+            u_bt = str(raw_etf.get("underlying_bitunix_ticker") or "").strip().upper()
+            proxy_sym: Optional[str] = None
+            if u_bt and u_bt in bitunix_to_symbol:
+                proxy_sym = bitunix_to_symbol[u_bt]
+            elif linked_stocks_by_etf.get(sym) and len(linked_stocks_by_etf[sym]) == 1:
+                proxy_sym = linked_stocks_by_etf[sym][0]
+            elif uid.upper() in ("NDX",):
+                proxy_sym = "QQQ"
+            elif uid.upper() in ("SPX",):
+                proxy_sym = "SPY"
+            elif uid.upper() in ("RUT",):
+                proxy_sym = "IWM"
+            elif uid.upper() in ("ICESEMIT",):
+                proxy_sym = "SOXX"
+
+            platforms: list[str] = []
+            exch_label = str(raw_etf.get("exchange_label") or "").strip()
+            if exch_label:
+                platforms.append(exch_label)
+            if default_exchange and raw_etf.get("ticker_bitunix"):
+                if default_exchange not in platforms:
+                    platforms.append(default_exchange)
+
+            entry = ETFCatalogEntry(
+                symbol=sym,
+                name=str(raw_etf.get("name") or sym).strip(),
+                issuer=str(raw_etf.get("issuer") or "").strip() or None,
+                category=cat_label,
+                type=etf_def.type,
+                sub_segment=str(raw_etf.get("sub_segment") or "").strip() or None,
+                leverage=etf_def.leverage,
+                direction=etf_def.direction,
+                daily_reset=etf_def.daily_reset,
+                underlying=underlying_label,
+                proxy_symbol=proxy_sym,
+                linked_stocks=linked_stocks_by_etf.get(sym, []),
+                tradable_on=platforms,
+                bitunix_ticker=str(raw_etf.get("ticker_bitunix") or "").strip().upper() or None,
+            )
+            if sym not in etf_map:
+                ordered_syms.append(sym)
+            etf_map[sym] = entry
+
+    # 2. Ensure any ETFs from flat v1.0 catalog or user custom entries are also included
+    for stock in stock_entries:
+        for etf_def in stock.etfs:
+            sym = etf_def.symbol
+            if sym in etf_map:
+                existing = etf_map[sym]
+                if stock.ticker not in existing.linked_stocks:
+                    existing.linked_stocks.append(stock.ticker)
+                continue
+            linked = linked_stocks_by_etf.get(sym, [stock.ticker])
+            underlying_label = (
+                f"{stock.ticker} — {stock.name}" if len(linked) == 1 else ", ".join(linked[:5])
+            )
+            entry = ETFCatalogEntry(
+                symbol=sym,
+                name=f"{sym} ({etf_def.direction} {etf_def.leverage})",
+                category=_map_etf_category_label("", etf_def.type),
+                type=etf_def.type,
+                leverage=etf_def.leverage,
+                direction=etf_def.direction,
+                daily_reset=etf_def.daily_reset,
+                underlying=underlying_label,
+                proxy_symbol=linked[0] if len(linked) == 1 else None,
+                linked_stocks=list(linked),
+                tradable_on=list(stock.tradable_on),
+            )
+            ordered_syms.append(sym)
+            etf_map[sym] = entry
+
+    return [etf_map[sym] for sym in ordered_syms]
 
 
 def validate_catalog_payload(payload: object) -> list[StockCatalogEntry]:
@@ -304,10 +460,15 @@ class CatalogManager:
         self.custom_catalog_path = custom_catalog_path or (
             runtime_dir / "config" / "custom_catalog.json"
         )
+        self.last_etf_catalog: list[ETFCatalogEntry] = []
+
+    def _read_catalog_file_with_raw(self, path: Path) -> tuple[list[StockCatalogEntry], object]:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return validate_catalog_payload(raw), raw
 
     def _read_catalog_file(self, path: Path) -> list[StockCatalogEntry]:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        return validate_catalog_payload(raw)
+        entries, _ = self._read_catalog_file_with_raw(path)
+        return entries
 
     def load_base_local(self) -> list[StockCatalogEntry]:
         """Load the bundled local catalog_etfs.json."""
@@ -397,18 +558,21 @@ class CatalogManager:
             remote_entries = validate_catalog_payload(payload)
 
             self.remote_cache_path.parent.mkdir(parents=True, exist_ok=True)
+            # Preserve relational v1.2 dict intact (keeps standalone index/sector ETFs offline)
+            cache_payload = (
+                payload
+                if (isinstance(payload, dict) and "stocks" in payload and "etfs" in payload)
+                else [entry.model_dump(mode="json") for entry in remote_entries]
+            )
             self.remote_cache_path.write_text(
-                json.dumps(
-                    [entry.model_dump(mode="json") for entry in remote_entries],
-                    indent=2,
-                    ensure_ascii=False,
-                )
-                + "\n",
+                json.dumps(cache_payload, indent=2, ensure_ascii=False) + "\n",
                 encoding="utf-8",
             )
 
             merged, custom_count = merge_catalogs(remote_entries, custom_entries)
-            _, unique_etfs = self.extract_symbols(merged)
+            etf_catalog = extract_etf_catalog(payload, merged)
+            self.last_etf_catalog = etf_catalog
+            _, unique_etfs = self.extract_symbols(merged, etf_catalog=etf_catalog)
             return merged, CatalogSyncResult(
                 source="remote",
                 remote_synced=True,
@@ -432,9 +596,11 @@ class CatalogManager:
         """Load cached remote catalog if valid, otherwise fall back to bundled local catalog."""
         if self.remote_cache_path.exists():
             try:
-                cached_entries = self._read_catalog_file(self.remote_cache_path)
+                cached_entries, raw_cached = self._read_catalog_file_with_raw(self.remote_cache_path)
                 merged, custom_count = merge_catalogs(cached_entries, custom_entries)
-                _, unique_etfs = self.extract_symbols(merged)
+                etf_catalog = extract_etf_catalog(raw_cached, merged)
+                self.last_etf_catalog = etf_catalog
+                _, unique_etfs = self.extract_symbols(merged, etf_catalog=etf_catalog)
                 return merged, CatalogSyncResult(
                     source="cached_remote",
                     remote_synced=False,
@@ -447,9 +613,11 @@ class CatalogManager:
             except (OSError, json.JSONDecodeError, ValueError, ValidationError):
                 pass
 
-        base_entries = self.load_base_local()
+        base_entries, raw_base = self._read_catalog_file_with_raw(self.base_catalog_path)
         merged, custom_count = merge_catalogs(base_entries, custom_entries)
-        _, unique_etfs = self.extract_symbols(merged)
+        etf_catalog = extract_etf_catalog(raw_base, merged)
+        self.last_etf_catalog = etf_catalog
+        _, unique_etfs = self.extract_symbols(merged, etf_catalog=etf_catalog)
         return merged, CatalogSyncResult(
             source="local_base",
             remote_synced=False,
@@ -477,7 +645,10 @@ class CatalogManager:
         )
 
     @staticmethod
-    def extract_symbols(entries: list[StockCatalogEntry]) -> tuple[list[str], list[str]]:
+    def extract_symbols(
+        entries: list[StockCatalogEntry],
+        etf_catalog: Optional[list[ETFCatalogEntry]] = None,
+    ) -> tuple[list[str], list[str]]:
         """Return deduplicated ordered lists of (stock_tickers, etf_symbols)."""
         stocks: list[str] = []
         seen_stocks: set[str] = set()
@@ -492,5 +663,11 @@ class CatalogManager:
                 if etf.symbol not in seen_etfs:
                     seen_etfs.add(etf.symbol)
                     etfs.append(etf.symbol)
+
+        if etf_catalog:
+            for etf_entry in etf_catalog:
+                if etf_entry.symbol not in seen_etfs:
+                    seen_etfs.add(etf_entry.symbol)
+                    etfs.append(etf_entry.symbol)
 
         return stocks, etfs

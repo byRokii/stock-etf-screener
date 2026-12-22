@@ -20,6 +20,7 @@ from core.fetcher import MarketDataService
 from core.screener import compute_kpis, results_to_dataframe, screen_stocks
 from ui.detail_panel import render_detail_panel
 from ui.earnings_view import render_earnings_view
+from ui.etf_screener_view import render_etf_screener_view
 from ui.settings_view import render_settings_view
 from ui.sidebar import render_sidebar
 from ui.technical_view import render_technical_view
@@ -225,13 +226,14 @@ def _bootstrap_state() -> None:
         st.session_state["user_settings"] = settings_mgr.load()
     settings = st.session_state["user_settings"]
 
-    if "catalog_entries" not in st.session_state:
+    if "catalog_entries" not in st.session_state or "etf_catalog" not in st.session_state:
         entries, sync_res = catalog_mgr.load_catalog(
             remote_url=settings.remote_catalog_url,
             attempt_remote_sync=bool(settings.remote_catalog_url.strip()),
             timeout=5.0,
         )
         st.session_state["catalog_entries"] = entries
+        st.session_state["etf_catalog"] = list(catalog_mgr.last_etf_catalog)
         st.session_state["catalog_sync_result"] = sync_res
 
     # Load from SQLite cache; only hit network automatically on cold empty cache
@@ -242,6 +244,7 @@ def _bootstrap_state() -> None:
                     catalog_entries=st.session_state["catalog_entries"],
                     finnhub_api_key=settings.finnhub_api_key,
                     include_finnhub=bool(settings.finnhub_api_key.strip()),
+                    etf_catalog=st.session_state.get("etf_catalog"),
                 )
                 st.session_state["last_refresh_source"] = "live" if report.success else "cache"
                 st.session_state["last_refresh_errors"] = report.errors
@@ -264,14 +267,19 @@ def _refresh_market_data(
     _, _, cache, data_service = _get_services()
     settings = st.session_state["user_settings"]
     entries = st.session_state["catalog_entries"]
+    etf_catalog = st.session_state.get("etf_catalog")
 
     if fast_live_only:
-        report = data_service.refresh_live_prices_only(catalog_entries=entries)
+        report = data_service.refresh_live_prices_only(
+            catalog_entries=entries,
+            etf_catalog=etf_catalog,
+        )
     elif quiet:
         report = data_service.refresh(
             catalog_entries=entries,
             finnhub_api_key=settings.finnhub_api_key,
             include_finnhub=False,
+            etf_catalog=etf_catalog,
         )
         if report.success:
             st.session_state["last_full_tv_refresh_at"] = report.refreshed_at
@@ -281,6 +289,7 @@ def _refresh_market_data(
                 catalog_entries=entries,
                 finnhub_api_key=settings.finnhub_api_key,
                 include_finnhub=include_finnhub and bool(settings.finnhub_api_key.strip()),
+                etf_catalog=etf_catalog,
             )
             if report.success:
                 st.session_state["last_full_tv_refresh_at"] = report.refreshed_at
@@ -308,6 +317,7 @@ def _sync_remote_catalog(remote_url: str) -> None:
     with st.spinner("Sincronizando catálogo remoto..."):
         entries, res = catalog_mgr.sync_remote_catalog(remote_url=remote_url, timeout=5.0)
     st.session_state["catalog_entries"] = entries
+    st.session_state["etf_catalog"] = list(catalog_mgr.last_etf_catalog)
     st.session_state["catalog_sync_result"] = res
     if res.remote_synced:
         st.success(res.message)
@@ -439,9 +449,12 @@ def main() -> None:
             "Haz clic en **Actualizar** (arriba a la derecha) para poblar tu caché local."
         )
 
-    tab_screener, tab_tech, tab_earnings, tab_settings = st.tabs(
+    etf_catalog = st.session_state.get("etf_catalog", [])
+
+    tab_screener, tab_etfs, tab_tech, tab_earnings, tab_settings = st.tabs(
         [
             "Screener (Padre → Hijos)",
+            f"Screener de ETFs ({len(etf_catalog)})",
             "Análisis Técnico",
             "Calendario Earnings",
             "Configuración y Catálogo",
@@ -601,6 +614,14 @@ def main() -> None:
             selected_result = next(r for r in results if r.entry.ticker == selected_ticker)
             st.divider()
             render_detail_panel(selected_result, rsi_timeframe=rsi_tf, ema_timeframe=ema_tf)
+
+    with tab_etfs:
+        render_etf_screener_view(
+            etf_catalog=etf_catalog,
+            quotes=quotes,
+            filters=filters,
+            last_updated=meta.get("last_market_refresh_at"),
+        )
 
     with tab_tech:
         render_technical_view(

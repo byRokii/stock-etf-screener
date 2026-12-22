@@ -436,6 +436,49 @@ class ScreenerStockResult(BaseModel):
     has_single_stock_etf: bool = False
 
 
+class ETFCatalogEntry(BaseModel):
+    """Full catalog representation of any ETF (Single-Stock, Sector, Index, Bond, Volatility)."""
+
+    symbol: str
+    name: str = ""
+    issuer: Optional[str] = None
+    category: str = "Sectorial"
+    type: Literal["Single-Stock", "Sector", "Index"] = "Sector"
+    sub_segment: Optional[str] = None
+    leverage: str = "1x"
+    direction: Literal["Long", "Short"] = "Long"
+    daily_reset: bool = False
+    underlying: str = ""
+    proxy_symbol: Optional[str] = None
+    linked_stocks: list[str] = Field(default_factory=list)
+    tradable_on: list[str] = Field(default_factory=list)
+    bitunix_ticker: Optional[str] = None
+
+    @field_validator("symbol")
+    @classmethod
+    def normalize_symbol(cls, v: str) -> str:
+        return v.strip().upper()
+
+    @property
+    def leverage_factor(self) -> float:
+        cleaned = self.leverage.lower().replace("x", "").strip()
+        try:
+            mag = abs(float(cleaned))
+        except ValueError:
+            mag = 1.0
+        return -mag if self.direction == "Short" else mag
+
+
+class ScreenerETFResult(BaseModel):
+    """Screened ETF row combining catalog metadata, live quote, liquidity, and optional decay."""
+
+    entry: ETFCatalogEntry
+    quote: Optional[MarketQuote] = None
+    is_liquid: bool = True
+    illiquidity_reasons: list[str] = Field(default_factory=list)
+    volatility_decay: list[VolatilityDecayRow] = Field(default_factory=list)
+
+
 class CatalogSyncResult(BaseModel):
     """Status report for catalog loading and remote synchronization."""
 

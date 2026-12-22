@@ -727,3 +727,147 @@ def test_run_app_find_available_port_skips_occupied_port() -> None:
         assert chosen != busy_port
         assert chosen > busy_port
 
+
+def test_standalone_etf_catalog_bitunix_mapping_and_screener(tmp_path: Path) -> None:
+    """Verify relational v1.2 catalog tags MSTR with Bitunix via MSTU and screens standalone ETFs (SOXL/SPY)."""
+    from core.catalog import CatalogManager, extract_etf_catalog, validate_catalog_payload
+    from core.exporter import export_etfs_to_csv, export_etfs_to_markdown
+    from core.screener import compute_etf_kpis, etf_catalog_to_dataframe, screen_etfs
+
+    v12_payload = {
+        "metadata": {"schema_version": "1.2.0", "exchange": "Bitunix"},
+        "stocks": [],
+        "etfs": [
+            {
+                "ticker_bitunix": "MSTUUSDT",
+                "symbol": "MSTU",
+                "name": "T-REX 2X Long MSTR Daily Target ETF",
+                "issuer": "REX Shares",
+                "sub_segment": "2x Long MSTR",
+                "category": "single_stock_leveraged",
+                "leverage": 2.0,
+                "direction": "LONG",
+                "daily_reset": True,
+                "exchange_label": "Cboe BZX",
+                "underlying_id": "MSTR",
+            },
+            {
+                "ticker_bitunix": "SOXXUSDT",
+                "symbol": "SOXX",
+                "name": "iShares Semiconductor ETF",
+                "category": "sector_1x",
+                "leverage": 1.0,
+                "direction": "LONG",
+                "daily_reset": False,
+                "exchange_label": "NASDAQ",
+                "underlying_id": "ICESEMIT",
+            },
+            {
+                "ticker_bitunix": "SOXLUSDT",
+                "symbol": "SOXL",
+                "name": "Direxion Daily Semiconductor Bull 3X ETF",
+                "category": "sector_leveraged",
+                "leverage": 3.0,
+                "direction": "LONG",
+                "daily_reset": True,
+                "exchange_label": "NYSE Arca",
+                "underlying_id": "ICESEMIT",
+                "underlying_bitunix_ticker": "SOXXUSDT",
+            },
+        ],
+        "underlyings": {
+            "MSTR": {
+                "name": "MicroStrategy / Strategy Inc.",
+                "type": "equity",
+                "market": "US",
+                "in_bitunix_catalog": False,
+                "linked_etfs": ["MSTUUSDT"],
+            },
+            "ICESEMIT": {"name": "NYSE Semiconductor Index", "type": "sector_index"},
+        },
+        "relations": [
+            {
+                "underlying_id": "MSTR",
+                "etf_ticker_bitunix": "MSTUUSDT",
+                "leverage": 2.0,
+                "direction": "LONG",
+                "daily_reset": True,
+            }
+        ],
+    }
+
+    stock_entries = validate_catalog_payload(v12_payload)
+    assert len(stock_entries) == 1
+    mstr = stock_entries[0]
+    assert mstr.ticker == "MSTR"
+    # MSTR must include Bitunix because its linked ETF MSTUUSDT trades on Bitunix
+    assert "Bitunix" in mstr.tradable_on
+    assert "NASDAQ" in mstr.tradable_on
+
+    etf_catalog = extract_etf_catalog(v12_payload, stock_entries)
+    assert [e.symbol for e in etf_catalog] == ["MSTU", "SOXX", "SOXL"]
+    mstu_entry = etf_catalog[0]
+    soxl_entry = etf_catalog[2]
+    assert mstu_entry.proxy_symbol == "MSTR"
+    assert mstu_entry.bitunix_ticker == "MSTUUSDT"
+    assert soxl_entry.proxy_symbol == "SOXX"
+    assert soxl_entry.category == "Sectorial"
+
+    # Extract symbols includes both stocks and ALL standalone ETFs
+    stock_syms, etf_syms = CatalogManager.extract_symbols(stock_entries, etf_catalog=etf_catalog)
+    assert stock_syms == ["MSTR"]
+    assert set(etf_syms) == {"MSTU", "SOXX", "SOXL"}
+
+    quotes = {
+        "MSTR": MarketQuote(symbol="MSTR", price=300.0, change_pct=5.0, perf_1d=5.0, perf_1w=10.0, perf_1m=20.0),
+        "MSTU": MarketQuote(
+            symbol="MSTU",
+            asset_kind="etf",
+            price=12.0,
+            change_pct=9.8,
+            perf_1d=9.8,
+            perf_1w=18.0,
+            perf_1m=34.0,
+            volume=5_000_000,
+            avg_volume=4_000_000,
+            dollar_volume=60_000_000,
+            rvol=1.6,
+            rsi_1d=62.5,
+            ema_200=10.0,
+        ),
+        "SOXX": MarketQuote(symbol="SOXX", asset_kind="etf", price=220.0, change_pct=2.0, perf_1d=2.0, perf_1w=4.0, perf_1m=8.0),
+        "SOXL": MarketQuote(
+            symbol="SOXL",
+            asset_kind="etf",
+            price=35.0,
+            change_pct=5.9,
+            perf_1d=5.9,
+            perf_1w=11.0,
+            perf_1m=20.0,
+            volume=40_000_000,
+            avg_volume=35_000_000,
+            dollar_volume=1_400_000_000,
+            rvol=1.2,
+        ),
+    }
+
+    screened = screen_etfs(etf_catalog, quotes, filters=ScreenerFilters(tradable_on=["Bitunix"]))
+    assert [r.entry.symbol for r in screened] == ["MSTU", "SOXL", "SOXX"]
+    # MSTU computes volatility decay against MSTR; SOXL against SOXX
+    assert len(screened[0].volatility_decay) == 3
+    assert len(screened[1].volatility_decay) == 3
+
+    kpis = compute_etf_kpis(screened)
+    assert kpis["filtered_etfs"] == 3
+    assert kpis["leveraged_etfs"] == 2
+    assert kpis["high_rvol"] == 1
+
+    df = etf_catalog_to_dataframe(screened)
+    assert "Contrato Bitunix" in df.columns
+    assert "MSTUUSDT" in df["Contrato Bitunix"].tolist()
+
+    csv_out = export_etfs_to_csv(screened)
+    md_out = export_etfs_to_markdown(screened)
+    assert "MSTUUSDT" in csv_out
+    assert "**SOXL**" in md_out
+
