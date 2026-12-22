@@ -386,10 +386,10 @@ def render_etf_screener_view(
         selection_mode="single-row",
         key="standalone_etfs_table",
         column_config={
-            "ETF": st.column_config.TextColumn("ETF", width="small"),
-            "Nombre": st.column_config.TextColumn("Nombre", width="medium"),
+            "ETF": st.column_config.TextColumn("ETF", width="small", pinned=True),
+            "Nombre": st.column_config.TextColumn("Nombre", width="large"),
             "Categoría": st.column_config.TextColumn("Categoría", width="small"),
-            "Subyacente": st.column_config.TextColumn("Subyacente", width="medium"),
+            "Subyacente": st.column_config.TextColumn("Subyacente", width="large"),
             "Dirección": st.column_config.TextColumn("Dir.", width="small"),
             "Apalanc.": st.column_config.TextColumn("Apal.", width="small"),
             "Daily Reset": st.column_config.TextColumn("Reset", width="small"),

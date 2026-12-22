@@ -546,7 +546,7 @@ def main() -> None:
             )
 
             col_config = {
-                "Ticker": st.column_config.TextColumn("Ticker", width="small"),
+                "Ticker": st.column_config.TextColumn("Ticker", width="small", pinned=True),
                 "Empresa": st.column_config.TextColumn("Empresa", width="medium"),
                 "Sector": st.column_config.TextColumn("Sector", width="medium"),
                 "Sub-segmento": st.column_config.TextColumn("Sub-segmento", width="medium"),

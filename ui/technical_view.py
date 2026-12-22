@@ -216,15 +216,15 @@ def _render_ema_workspace(
         width="stretch",
         hide_index=True,
         column_config={
-            "Ticker": st.column_config.TextColumn("Ticker", width="small"),
+            "Ticker": st.column_config.TextColumn("Ticker", width="small", pinned=True),
             "Tipo": st.column_config.TextColumn("Tipo", width="small"),
             "Empresa": st.column_config.TextColumn("Empresa", width="medium"),
-            "Nombre": st.column_config.TextColumn("Nombre", width="medium"),
+            "Nombre": st.column_config.TextColumn("Nombre", width="large"),
             "Sector": st.column_config.TextColumn("Sector", width="medium"),
             "Categoría": st.column_config.TextColumn("Categoría", width="small"),
             "Sector / Cat.": st.column_config.TextColumn("Sector / Cat.", width="medium"),
             "Dir/Apal.": st.column_config.TextColumn("Dir/Apal.", width="small"),
-            "Subyacente": st.column_config.TextColumn("Subyacente", width="medium"),
+            "Subyacente": st.column_config.TextColumn("Subyacente", width="large"),
             "Precio": st.column_config.NumberColumn("Precio", format="%,.2f"),
             "Moneda": st.column_config.TextColumn("Moneda", width="small"),
             "EMA20": st.column_config.NumberColumn(f"EMA20 ({ema_tf})", format="%,.2f", width="small"),
@@ -239,7 +239,7 @@ def _render_ema_workspace(
             "ETFs Long": st.column_config.TextColumn("ETFs Long", width="medium"),
             "ETFs Short": st.column_config.TextColumn("ETFs Short", width="medium"),
             "Contrato Bitunix": st.column_config.TextColumn("Bitunix", width="small"),
-            "Referencia": st.column_config.TextColumn("Referencia", width="medium"),
+            "Referencia": st.column_config.TextColumn("Referencia", width="large"),
         },
     )
 

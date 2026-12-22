@@ -271,7 +271,12 @@ def extract_etf_catalog(
             uid = str(raw_etf.get("underlying_id") or "").strip()
             u_info = raw_underlyings.get(uid) if isinstance(raw_underlyings.get(uid), dict) else {}
             u_name = str(u_info.get("name") or "").strip()
-            underlying_label = f"{uid} — {u_name}" if (uid and u_name and uid != u_name) else (u_name or uid)
+            if u_name and (not uid or "_" in uid or len(uid) > 10 or uid == u_name):
+                underlying_label = u_name
+            elif uid and u_name:
+                underlying_label = f"{uid} — {u_name}"
+            else:
+                underlying_label = u_name or uid
 
             # Determine proxy ticker in our market universe for volatility decay (e.g. MSTR, NVDA, SOXX, QQQ)
             u_bt = str(raw_etf.get("underlying_bitunix_ticker") or "").strip().upper()
