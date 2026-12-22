@@ -1,12 +1,12 @@
 @echo off
 setlocal enabledelayedexpansion
 
-title Stock ^& ETF Screener — Actualizar desde ZIP
+title Stock ^& ETF Screener - Actualizar desde ZIP
 
 cd /d "%~dp0.."
 
 echo ========================================================
-echo   Stock ^& ETF Screener — Actualizador Seguro desde ZIP
+echo   Stock ^& ETF Screener - Actualizador Seguro desde ZIP
 echo ========================================================
 echo.
 echo   Conserva intactos: config\ (API keys, tickers propios)

@@ -1,7 +1,7 @@
 @echo off
 setlocal enabledelayedexpansion
 
-title Stock ^& ETF Screener — Lanzador Portable
+title Stock ^& ETF Screener - Lanzador Portable
 
 :: Ir a la raiz del proyecto (carpeta padre de scripts\)
 cd /d "%~dp0.."

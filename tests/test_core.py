@@ -712,3 +712,18 @@ def test_fetchers_retry_silently_on_connection_reset() -> None:
     assert yf_session.get.call_count == 3
     assert yf_session.close.call_count == 2
 
+
+def test_run_app_find_available_port_skips_occupied_port() -> None:
+    """Verify run_app.find_available_port automatically picks the next free port when preferred port is busy."""
+    import socket
+    from run_app import find_available_port
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as blocker:
+        blocker.bind(("127.0.0.1", 0))
+        blocker.listen(1)
+        busy_port = int(blocker.getsockname()[1])
+
+        chosen = find_available_port(preferred_port=busy_port, max_attempts=20)
+        assert chosen != busy_port
+        assert chosen > busy_port
+
