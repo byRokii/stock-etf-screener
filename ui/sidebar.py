@@ -288,9 +288,13 @@ def render_sidebar(
         earnings_within_days = earnings_days_map.get(earnings_win_picked or "Todos")
 
         st.divider()
-        if st.button("Restablecer filtros", width="stretch"):
-            _reset_filter_state(settings)
-            st.rerun()
+        st.button(
+            "Restablecer filtros",
+            width="stretch",
+            key="btn_reset_filters",
+            on_click=_reset_filter_state,
+            args=(settings,),
+        )
 
     return ScreenerFilters(
         search_query=search_query,
