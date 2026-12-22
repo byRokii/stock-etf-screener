@@ -34,6 +34,8 @@ def _reset_filter_state(settings: UserSettings) -> None:
     st.session_state["flt_use_rsi_range"] = False
     st.session_state["flt_min_rsi"] = 0.0
     st.session_state["flt_max_rsi"] = 100.0
+    st.session_state["flt_ema_tf"] = "1D"
+    st.session_state["tech_ema_tf"] = "1D"
     st.session_state["flt_ema_pos"] = "Todas"
     st.session_state["flt_use_dd52"] = False
     st.session_state["flt_dd52_range"] = (-90.0, 0.0)
@@ -228,9 +230,26 @@ def render_sidebar(
                 )
 
         st.divider()
-        st.markdown("#### EMAs, Drawdown 52W y Earnings")
+        st.markdown("#### EMAs (Multi-TF), Drawdown 52W y Earnings")
+
+        if "flt_ema_tf" not in st.session_state:
+            st.session_state["flt_ema_tf"] = "1D"
+
+        def _sync_ema_tf_from_sidebar() -> None:
+            picked = st.session_state.get("flt_ema_tf") or "1D"
+            st.session_state["flt_ema_tf"] = picked
+            st.session_state["tech_ema_tf"] = picked
+
+        ema_tf_picked = st.segmented_control(
+            "Temporalidad EMAs",
+            options=["1H", "4H", "1D", "1W"],
+            key="flt_ema_tf",
+            on_change=_sync_ema_tf_from_sidebar,
+        )
+        ema_timeframe = ema_tf_picked or "1D"
+
         ema_position = st.radio(
-            "Posición respecto a EMAs",
+            f"Posición respecto a EMAs ({ema_timeframe})",
             options=[
                 "Todas",
                 "Sobre EMA20",
@@ -293,6 +312,7 @@ def render_sidebar(
         rsi_zone=rsi_zone,  # type: ignore[arg-type]
         min_rsi=min_rsi,
         max_rsi=max_rsi,
+        ema_timeframe=ema_timeframe,  # type: ignore[arg-type]
         ema_position=ema_position,  # type: ignore[arg-type]
         min_drawdown_52w_pct=min_dd52,
         max_drawdown_52w_pct=max_dd52,

@@ -425,15 +425,17 @@ def main() -> None:
         filters=filters,
     )
     rsi_tf = filters.rsi_timeframe
+    ema_tf = filters.ema_timeframe
     rsi_col = f"RSI ({rsi_tf})"
 
     # Helpful one-time hint when upgrading from an older SQLite cache
     if quotes and (
         not any(q.rsi_1d is not None for q in quotes.values())
         or not any(q.ema_50 is not None for q in quotes.values())
+        or not any(q.ema_50_1h is not None for q in quotes.values())
     ):
         st.info(
-            "Nuevos datos disponibles (**RSI Multi-TF**, **Distancia a EMAs**, **Drawdown 52W** y **Earnings**). "
+            "Nuevos datos disponibles (**RSI Multi-TF**, **EMAs Multi-TF 1H/4H/1D/1W**, **Drawdown 52W** y **Earnings**). "
             "Haz clic en **Actualizar** (arriba a la derecha) para poblar tu caché local."
         )
 
@@ -527,6 +529,7 @@ def main() -> None:
                 results,
                 include_earnings=True,
                 rsi_timeframe=rsi_tf,
+                ema_timeframe=ema_tf,
             )
 
             col_config = {
@@ -540,9 +543,9 @@ def main() -> None:
                 "Pre-Market (%)": st.column_config.NumberColumn("Pre-Mkt %", format="%+.2f%%"),
                 "RVOL": st.column_config.NumberColumn("RVOL", format="%.2fx"),
                 rsi_col: st.column_config.NumberColumn(rsi_col, format="%.1f", width="small"),
-                "Dist. EMA20 (%)": st.column_config.NumberColumn("Δ EMA20", format="%+.1f%%", width="small"),
-                "Dist. EMA50 (%)": st.column_config.NumberColumn("Δ EMA50", format="%+.1f%%", width="small"),
-                "Dist. EMA200 (%)": st.column_config.NumberColumn("Δ EMA200", format="%+.1f%%", width="small"),
+                "Dist. EMA20 (%)": st.column_config.NumberColumn(f"Δ EMA20 ({ema_tf})", format="%+.1f%%", width="small"),
+                "Dist. EMA50 (%)": st.column_config.NumberColumn(f"Δ EMA50 ({ema_tf})", format="%+.1f%%", width="small"),
+                "Dist. EMA200 (%)": st.column_config.NumberColumn(f"Δ EMA200 ({ema_tf})", format="%+.1f%%", width="small"),
                 "Drawdown 52W (%)": st.column_config.NumberColumn("DD 52W", format="%.1f%%", width="small"),
                 "Vol. Monetario": st.column_config.NumberColumn("Vol. Monetario", format="%,.0f"),
                 "1W (%)": st.column_config.NumberColumn("1W %", format="%+.2f%%"),
@@ -597,10 +600,14 @@ def main() -> None:
 
             selected_result = next(r for r in results if r.entry.ticker == selected_ticker)
             st.divider()
-            render_detail_panel(selected_result, rsi_timeframe=rsi_tf)
+            render_detail_panel(selected_result, rsi_timeframe=rsi_tf, ema_timeframe=ema_tf)
 
     with tab_tech:
-        render_technical_view(results=results, active_timeframe=rsi_tf)
+        render_technical_view(
+            results=results,
+            active_timeframe=rsi_tf,
+            active_ema_timeframe=ema_tf,
+        )
 
     with tab_earnings:
         render_earnings_view(results=results)

@@ -187,9 +187,18 @@ class MarketQuote(BaseModel):
     rsi_4h: Optional[float] = None
     rsi_1d: Optional[float] = None
     rsi_1w: Optional[float] = None
+    ema_20_1h: Optional[float] = None
+    ema_50_1h: Optional[float] = None
+    ema_200_1h: Optional[float] = None
+    ema_20_4h: Optional[float] = None
+    ema_50_4h: Optional[float] = None
+    ema_200_4h: Optional[float] = None
     ema_20: Optional[float] = None
     ema_50: Optional[float] = None
     ema_200: Optional[float] = None
+    ema_20_1w: Optional[float] = None
+    ema_50_1w: Optional[float] = None
+    ema_200_1w: Optional[float] = None
     high_52w: Optional[float] = None
     low_52w: Optional[float] = None
     next_earnings_date: Optional[str] = None
@@ -213,24 +222,44 @@ class MarketQuote(BaseModel):
         }
         return mapping.get(tf, self.rsi_1d)
 
+    def get_emas(self, timeframe: str = "1D") -> tuple[Optional[float], Optional[float], Optional[float]]:
+        """Return (EMA20, EMA50, EMA200) for the requested timeframe ('1H', '4H', '1D', or '1W')."""
+        tf = timeframe.strip().upper()
+        mapping = {
+            "1H": (self.ema_20_1h, self.ema_50_1h, self.ema_200_1h),
+            "4H": (self.ema_20_4h, self.ema_50_4h, self.ema_200_4h),
+            "1D": (self.ema_20, self.ema_50, self.ema_200),
+            "1W": (self.ema_20_1w, self.ema_50_1w, self.ema_200_1w),
+        }
+        return mapping.get(tf, (self.ema_20, self.ema_50, self.ema_200))
+
+    def get_ema(self, period: int, timeframe: str = "1D") -> Optional[float]:
+        """Return EMA(20/50/200) for the requested timeframe."""
+        e20, e50, e200 = self.get_emas(timeframe)
+        return {20: e20, 50: e50, 200: e200}.get(period)
+
     def _pct_distance(self, reference: Optional[float]) -> Optional[float]:
         if self.price is None or reference is None or reference <= 0:
             return None
         return round(((self.price - reference) / reference) * 100.0, 2)
 
+    def get_ema_distance_pct(self, period: int, timeframe: str = "1D") -> Optional[float]:
+        """Return percentage distance of current price from EMA(period) on the given timeframe."""
+        return self._pct_distance(self.get_ema(period, timeframe))
+
     @property
     def dist_ema20_pct(self) -> Optional[float]:
-        """Percentage distance of current price from EMA20."""
+        """Percentage distance of current price from daily EMA20."""
         return self._pct_distance(self.ema_20)
 
     @property
     def dist_ema50_pct(self) -> Optional[float]:
-        """Percentage distance of current price from EMA50."""
+        """Percentage distance of current price from daily EMA50."""
         return self._pct_distance(self.ema_50)
 
     @property
     def dist_ema200_pct(self) -> Optional[float]:
-        """Percentage distance of current price from EMA200."""
+        """Percentage distance of current price from daily EMA200."""
         return self._pct_distance(self.ema_200)
 
     @property
@@ -241,21 +270,28 @@ class MarketQuote(BaseModel):
             return None
         return min(dist, 0.0)
 
-    @property
-    def ema_trend_label(self) -> str:
-        """Compact summary of price position relative to EMA20/50/200."""
+    def get_ema_trend_label(self, timeframe: str = "1D") -> str:
+        """Compact summary of price position relative to EMA20/50/200 on the given timeframe."""
         if self.price is None:
             return "N/D"
-        if self.ema_20 and self.ema_50 and self.ema_200:
-            if self.price > self.ema_20 > self.ema_50 > self.ema_200:
+        e20, e50, e200 = self.get_emas(timeframe)
+        if e20 and e50 and e200:
+            if self.price > e20 > e50 > e200:
                 return "Alcista (P>20>50>200)"
-            if self.price < self.ema_20 < self.ema_50 < self.ema_200:
+            if self.price < e20 < e50 < e200:
                 return "Bajista (P<20<50<200)"
-        if self.ema_200:
-            return "Sobre EMA200" if self.price >= self.ema_200 else "Bajo EMA200"
-        if self.ema_50:
-            return "Sobre EMA50" if self.price >= self.ema_50 else "Bajo EMA50"
+        if e200:
+            return "Sobre EMA200" if self.price >= e200 else "Bajo EMA200"
+        if e50:
+            return "Sobre EMA50" if self.price >= e50 else "Bajo EMA50"
+        if e20:
+            return "Sobre EMA20" if self.price >= e20 else "Bajo EMA20"
         return "N/D"
+
+    @property
+    def ema_trend_label(self) -> str:
+        """Compact summary of price position relative to daily EMA20/50/200."""
+        return self.get_ema_trend_label("1D")
 
     @property
     def effective_dollar_volume(self) -> Optional[float]:
@@ -350,6 +386,7 @@ class ScreenerFilters(BaseModel):
     rsi_zone: Literal["Todas", "Sobreventa (<=30)", "Neutral (30-70)", "Sobrecompra (>=70)"] = "Todas"
     min_rsi: Optional[float] = None
     max_rsi: Optional[float] = None
+    ema_timeframe: Literal["1H", "4H", "1D", "1W"] = "1D"
     ema_position: Literal[
         "Todas",
         "Sobre EMA20",

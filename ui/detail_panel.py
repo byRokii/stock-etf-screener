@@ -288,7 +288,11 @@ def _rsi_pill_html(tf: str, value: Optional[float]) -> str:
     )
 
 
-def render_detail_panel(stock_result: ScreenerStockResult, rsi_timeframe: str = "1D") -> None:
+def render_detail_panel(
+    stock_result: ScreenerStockResult,
+    rsi_timeframe: str = "1D",
+    ema_timeframe: str = "1D",
+) -> None:
     """Render the child detail panel for the currently selected underlying stock."""
     entry = stock_result.entry
     q = stock_result.quote
@@ -417,18 +421,19 @@ def render_detail_panel(stock_result: ScreenerStockResult, rsi_timeframe: str = 
     else:
         earn_pill = ""
 
+    e20_val, e50_val, e200_val = q.get_emas(ema_timeframe) if q else (None, None, None)
     tech_pills = "".join(
         [
-            _ema_pill("EMA20", q.ema_20 if q else None, q.dist_ema20_pct if q else None),
-            _ema_pill("EMA50", q.ema_50 if q else None, q.dist_ema50_pct if q else None),
-            _ema_pill("EMA200", q.ema_200 if q else None, q.dist_ema200_pct if q else None),
+            _ema_pill(f"EMA20 ({ema_timeframe})", e20_val, q.get_ema_distance_pct(20, ema_timeframe) if q else None),
+            _ema_pill(f"EMA50 ({ema_timeframe})", e50_val, q.get_ema_distance_pct(50, ema_timeframe) if q else None),
+            _ema_pill(f"EMA200 ({ema_timeframe})", e200_val, q.get_ema_distance_pct(200, ema_timeframe) if q else None),
             dd_pill,
             earn_pill,
         ]
     )
     st.markdown(
         f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 14px 0;">'
-        f'<span style="font-size:12px;color:#94A3B8;font-weight:700;margin-right:2px;">Tendencia y Niveles:</span>'
+        f'<span style="font-size:12px;color:#94A3B8;font-weight:700;margin-right:2px;">Tendencia ({ema_timeframe}) y Niveles:</span>'
         f"{tech_pills}</div>",
         unsafe_allow_html=True,
     )
@@ -480,7 +485,7 @@ def render_detail_panel(stock_result: ScreenerStockResult, rsi_timeframe: str = 
 
     # Structured ETF table for sorting/scanning
     rsi_col = f"RSI ({rsi_timeframe})"
-    etf_df = etfs_to_dataframe(stock_result, rsi_timeframe=rsi_timeframe)
+    etf_df = etfs_to_dataframe(stock_result, rsi_timeframe=rsi_timeframe, ema_timeframe=ema_timeframe)
     st.dataframe(
         etf_df,
         width="stretch",
@@ -492,8 +497,8 @@ def render_detail_panel(stock_result: ScreenerStockResult, rsi_timeframe: str = 
             "Pre-Market (%)": st.column_config.NumberColumn(format="%+.2f%%"),
             "RVOL": st.column_config.NumberColumn(format="%.2fx"),
             rsi_col: st.column_config.NumberColumn(rsi_col, format="%.1f", width="small"),
-            "Dist. EMA50 (%)": st.column_config.NumberColumn("Δ EMA50", format="%+.1f%%", width="small"),
-            "Dist. EMA200 (%)": st.column_config.NumberColumn("Δ EMA200", format="%+.1f%%", width="small"),
+            "Dist. EMA50 (%)": st.column_config.NumberColumn(f"Δ EMA50 ({ema_timeframe})", format="%+.1f%%", width="small"),
+            "Dist. EMA200 (%)": st.column_config.NumberColumn(f"Δ EMA200 ({ema_timeframe})", format="%+.1f%%", width="small"),
             "Drawdown 52W (%)": st.column_config.NumberColumn("DD 52W", format="%.1f%%", width="small"),
             "Vol. Promedio": st.column_config.NumberColumn(format="%,.0f"),
             "Vol. Monetario": st.column_config.NumberColumn("Vol. Monetario", format="%,.0f"),

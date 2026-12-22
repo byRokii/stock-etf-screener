@@ -48,13 +48,37 @@ def _style_structure(val: object) -> str:
     return "color: #94A3B8;"
 
 
-def _render_ema_workspace(results: list[ScreenerStockResult]) -> None:
-    """Render dedicated EMA (20/50/200) structure and 52-week drawdown workspace."""
-    st.markdown("### Estructura de EMAs (`EMA20 · EMA50 · EMA200`) y Drawdown 52 Semanas")
-    st.caption(
-        "Evalúa la distancia porcentual del precio frente a sus medias móviles clave y la corrección "
-        "desde máximos anuales, junto con los ETFs **Long / Short** disponibles."
-    )
+def _sync_ema_tf_from_workspace() -> None:
+    picked = st.session_state.get("tech_ema_tf") or "1D"
+    st.session_state["tech_ema_tf"] = picked
+    st.session_state["flt_ema_tf"] = picked
+
+
+def _render_ema_workspace(
+    results: list[ScreenerStockResult],
+    active_ema_timeframe: str = "1D",
+) -> None:
+    """Render dedicated Multi-TF EMA (20/50/200) structure and 52-week drawdown workspace."""
+    if "tech_ema_tf" not in st.session_state:
+        st.session_state["tech_ema_tf"] = active_ema_timeframe
+
+    hdr_l, hdr_tf = st.columns([2.6, 1.4], vertical_alignment="center")
+    with hdr_l:
+        ema_tf_preview = st.session_state.get("tech_ema_tf") or "1D"
+        st.markdown(f"### Estructura de EMAs (`{ema_tf_preview}` · `20/50/200`) y Drawdown 52W")
+        st.caption(
+            "Cambia la temporalidad (`1H`, `4H`, `1D`, `1W`) para evaluar tendencia, distancia porcentual "
+            "desde el precio en vivo y corrección desde máximos anuales."
+        )
+    with hdr_tf:
+        st.segmented_control(
+            "Temporalidad EMAs",
+            options=["1H", "4H", "1D", "1W"],
+            key="tech_ema_tf",
+            on_change=_sync_ema_tf_from_workspace,
+        )
+
+    ema_tf = st.session_state.get("tech_ema_tf") or "1D"
 
     if not results:
         st.info("No hay acciones que coincidan con los filtros laterales actuales.")
@@ -62,27 +86,27 @@ def _render_ema_workspace(results: list[ScreenerStockResult]) -> None:
 
     has_any_ema = any(
         r.quote is not None
-        and any(v is not None for v in (r.quote.ema_20, r.quote.ema_50, r.quote.ema_200, r.quote.high_52w))
+        and any(v is not None for v in r.quote.get_emas(ema_tf))
         for r in results
     )
     if not has_any_ema:
         st.warning(
-            "Tu caché local aún no contiene datos de EMAs / 52W. Haz clic en **Actualizar** "
-            "(arriba a la derecha) para descargarlos desde TradingView."
+            f"Tu caché local aún no contiene datos de EMAs en temporalidad **{ema_tf}**. "
+            "Haz clic en **Actualizar** (arriba a la derecha) para descargarlos desde TradingView."
         )
         return
 
-    summary = compute_ema_summary(results)
+    summary = compute_ema_summary(results, timeframe=ema_tf)
 
     k1, k2, k3, k4 = st.columns(4)
     k1.metric(
-        "Alineación Alcista",
+        f"Alineación Alcista ({ema_tf})",
         f"{summary['bullish_aligned']}",
         "P > EMA20 > EMA50 > EMA200",
         delta_color="off",
     )
     k2.metric(
-        "Sobre EMA200",
+        f"Sobre EMA200 ({ema_tf})",
         f"{summary['above_ema200']}",
         f"{summary['below_ema200']} bajo EMA200",
         delta_color="off",
@@ -96,7 +120,7 @@ def _render_ema_workspace(results: list[ScreenerStockResult]) -> None:
     k4.metric(
         "Cerca de máx. 52W (≥ -10%)",
         f"{summary['near_highs']}",
-        f"{summary['bearish_aligned']} alineación bajista",
+        f"{summary['bearish_aligned']} alineación bajista ({ema_tf})",
         delta_color="off",
     )
 
@@ -141,7 +165,7 @@ def _render_ema_workspace(results: list[ScreenerStockResult]) -> None:
             or "Mayor a menor"
         )
 
-    ema_df = ema_matrix_to_dataframe(results)
+    ema_df = ema_matrix_to_dataframe(results, timeframe=ema_tf)
 
     if ema_mode == "Alcista (20>50>200)":
         ema_df = ema_df[ema_df["Estructura"].str.startswith("Alcista", na=False)]
@@ -155,7 +179,7 @@ def _render_ema_workspace(results: list[ScreenerStockResult]) -> None:
         ema_df = ema_df[ema_df["Drawdown 52W (%)"].notna() & (ema_df["Drawdown 52W (%)"] >= -10.0)]
 
     if ema_df.empty:
-        st.info(f"Ninguna acción del universo filtrado cumple **{ema_mode}**.")
+        st.info(f"Ninguna acción del universo filtrado cumple **{ema_mode}** en `{ema_tf}`.")
         return
 
     ascending = order_dir == "Menor a mayor"
@@ -177,13 +201,13 @@ def _render_ema_workspace(results: list[ScreenerStockResult]) -> None:
             "Sector": st.column_config.TextColumn("Sector", width="medium"),
             "Precio": st.column_config.NumberColumn("Precio", format="%,.2f"),
             "Moneda": st.column_config.TextColumn("Moneda", width="small"),
-            "EMA20": st.column_config.NumberColumn("EMA20", format="%,.2f", width="small"),
-            "Δ EMA20 (%)": st.column_config.NumberColumn("Δ EMA20", format="%+.1f%%", width="small"),
-            "EMA50": st.column_config.NumberColumn("EMA50", format="%,.2f", width="small"),
-            "Δ EMA50 (%)": st.column_config.NumberColumn("Δ EMA50", format="%+.1f%%", width="small"),
-            "EMA200": st.column_config.NumberColumn("EMA200", format="%,.2f", width="small"),
-            "Δ EMA200 (%)": st.column_config.NumberColumn("Δ EMA200", format="%+.1f%%", width="small"),
-            "Estructura": st.column_config.TextColumn("Estructura", width="medium"),
+            "EMA20": st.column_config.NumberColumn(f"EMA20 ({ema_tf})", format="%,.2f", width="small"),
+            "Δ EMA20 (%)": st.column_config.NumberColumn(f"Δ EMA20 ({ema_tf})", format="%+.1f%%", width="small"),
+            "EMA50": st.column_config.NumberColumn(f"EMA50 ({ema_tf})", format="%,.2f", width="small"),
+            "Δ EMA50 (%)": st.column_config.NumberColumn(f"Δ EMA50 ({ema_tf})", format="%+.1f%%", width="small"),
+            "EMA200": st.column_config.NumberColumn(f"EMA200 ({ema_tf})", format="%,.2f", width="small"),
+            "Δ EMA200 (%)": st.column_config.NumberColumn(f"Δ EMA200 ({ema_tf})", format="%+.1f%%", width="small"),
+            "Estructura": st.column_config.TextColumn(f"Estructura ({ema_tf})", width="medium"),
             "Máx 52W": st.column_config.NumberColumn("Máx 52W", format="%,.2f", width="small"),
             "Drawdown 52W (%)": st.column_config.NumberColumn("DD 52W", format="%.1f%%", width="small"),
             "ETFs Long": st.column_config.TextColumn("ETFs Long", width="medium"),
@@ -193,7 +217,8 @@ def _render_ema_workspace(results: list[ScreenerStockResult]) -> None:
 
     chart_df = ema_df[["Ticker", metric_col]].dropna().copy()
     if not chart_df.empty:
-        st.markdown(f"#### Comparativa visual — `{metric_col}`")
+        chart_label = f"{metric_col} · {ema_tf}" if "EMA" in metric_col else metric_col
+        st.markdown(f"#### Comparativa visual — `{chart_label}`")
         chart_df["Sentido"] = chart_df[metric_col].apply(
             lambda v: "Positivo (≥ 0%)" if v >= 0 else "Negativo (< 0%)"
         )
@@ -202,7 +227,7 @@ def _render_ema_workspace(results: list[ScreenerStockResult]) -> None:
             .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
             .encode(
                 x=alt.X("Ticker:N", sort=chart_df["Ticker"].tolist(), title=None),
-                y=alt.Y(f"{metric_col}:Q", title=metric_col),
+                y=alt.Y(f"{metric_col}:Q", title=chart_label),
                 color=alt.Color(
                     "Sentido:N",
                     scale=alt.Scale(
@@ -235,12 +260,13 @@ def _render_ema_workspace(results: list[ScreenerStockResult]) -> None:
 def render_technical_view(
     results: list[ScreenerStockResult],
     active_timeframe: str = "1D",
+    active_ema_timeframe: str = "1D",
 ) -> None:
-    """Render the unified Análisis Técnico tab with separate RSI and EMAs spaces."""
+    """Render the unified Análisis Técnico tab with separate Multi-TF RSI and EMAs spaces."""
     section = (
         st.segmented_control(
             "Sección de Análisis Técnico",
-            options=["Monitor RSI (Multi-TF)", "EMAs y Drawdown 52W"],
+            options=["Monitor RSI (Multi-TF)", "EMAs (Multi-TF) y Drawdown 52W"],
             default="Monitor RSI (Multi-TF)",
             key="tech_active_subview",
             label_visibility="collapsed",
@@ -252,4 +278,4 @@ def render_technical_view(
     if section == "Monitor RSI (Multi-TF)":
         render_rsi_view(results=results, active_timeframe=active_timeframe)
     else:
-        _render_ema_workspace(results=results)
+        _render_ema_workspace(results=results, active_ema_timeframe=active_ema_timeframe)

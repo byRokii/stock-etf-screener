@@ -269,3 +269,67 @@ def test_ema_workspace_and_earnings_calendar_builders() -> None:
     assert len(cal[0]["etfs"]) == 2
     assert cal[1]["days_left"] == 65
 
+
+def test_multi_tf_emas_filtering_cache_and_matrix(tmp_path: Path) -> None:
+    """Verify Multi-TF EMAs (1H/4H/1D/1W) round-trip in SQLite and evaluate independently per timeframe."""
+    from core.screener import compute_ema_summary, ema_matrix_to_dataframe
+
+    entry = StockCatalogEntry(ticker="NVDA", name="NVIDIA Corp", sector="Semiconductors", etfs=[])
+    quote = MarketQuote(
+        symbol="NVDA",
+        price=145.0,
+        # 1H: Bullish aligned (145 > 140 > 135 > 130)
+        ema_20_1h=140.0,
+        ema_50_1h=135.0,
+        ema_200_1h=130.0,
+        # 4H: Above EMA200 only
+        ema_20_4h=150.0,
+        ema_50_4h=148.0,
+        ema_200_4h=140.0,
+        # 1D: Bearish aligned (145 < 150 < 165 < 190)
+        ema_20=150.0,
+        ema_50=165.0,
+        ema_200=190.0,
+        # 1W: Above EMA200 (137), below EMA20/50
+        ema_20_1w=175.0,
+        ema_50_1w=185.0,
+        ema_200_1w=137.0,
+    )
+
+    # SQLite round-trip
+    cache = MarketCache(db_path=tmp_path / "multi_ema.db")
+    cache.upsert_quotes([quote])
+    loaded = cache.get_all_quotes()["NVDA"]
+    assert loaded.get_emas("1H") == (140.0, 135.0, 130.0)
+    assert loaded.get_emas("4H") == (150.0, 148.0, 140.0)
+    assert loaded.get_emas("1D") == (150.0, 165.0, 190.0)
+    assert loaded.get_emas("1W") == (175.0, 185.0, 137.0)
+    assert loaded.get_ema_trend_label("1H") == "Alcista (P>20>50>200)"
+    assert loaded.get_ema_trend_label("1D") == "Bajista (P<20<50<200)"
+    assert loaded.get_ema_trend_label("1W") == "Sobre EMA200"
+
+    # Screening by ema_timeframe evaluates the chosen timeframe
+    res_1h_bull = screen_stocks(
+        [entry],
+        {"NVDA": loaded},
+        filters=ScreenerFilters(ema_timeframe="1H", ema_position="Alineación Alcista (20>50>200)"),
+    )
+    assert [r.entry.ticker for r in res_1h_bull] == ["NVDA"]
+
+    res_1d_bull = screen_stocks(
+        [entry],
+        {"NVDA": loaded},
+        filters=ScreenerFilters(ema_timeframe="1D", ema_position="Alineación Alcista (20>50>200)"),
+    )
+    assert res_1d_bull == []
+
+    # Summary & matrix reflect the chosen timeframe
+    all_res = screen_stocks([entry], {"NVDA": loaded}, filters=ScreenerFilters())
+    assert compute_ema_summary(all_res, timeframe="1H")["bullish_aligned"] == 1
+    assert compute_ema_summary(all_res, timeframe="1D")["bearish_aligned"] == 1
+    assert compute_ema_summary(all_res, timeframe="1W")["above_ema200"] == 1
+
+    df_1h = ema_matrix_to_dataframe(all_res, timeframe="1H")
+    df_1w = ema_matrix_to_dataframe(all_res, timeframe="1W")
+    assert df_1h.iloc[0]["EMA200"] == 130.0
+    assert df_1w.iloc[0]["EMA200"] == 137.0

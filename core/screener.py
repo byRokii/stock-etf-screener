@@ -143,30 +143,25 @@ def resolve_earnings_info(
     return next_date, eps_est, days_left, source
 
 
-def _matches_ema_position(quote: Optional[MarketQuote], mode: str) -> bool:
+def _matches_ema_position(quote: Optional[MarketQuote], mode: str, timeframe: str = "1D") -> bool:
     if mode == "Todas":
         return True
     if quote is None or quote.price is None:
         return False
     p = quote.price
+    e20, e50, e200 = quote.get_emas(timeframe)
     if mode == "Sobre EMA20":
-        return quote.ema_20 is not None and p >= quote.ema_20
+        return e20 is not None and p >= e20
     if mode == "Sobre EMA50":
-        return quote.ema_50 is not None and p >= quote.ema_50
+        return e50 is not None and p >= e50
     if mode == "Sobre EMA200":
-        return quote.ema_200 is not None and p >= quote.ema_200
+        return e200 is not None and p >= e200
     if mode == "Bajo EMA200":
-        return quote.ema_200 is not None and p < quote.ema_200
+        return e200 is not None and p < e200
     if mode == "Alineación Alcista (20>50>200)":
-        return bool(
-            quote.ema_20 and quote.ema_50 and quote.ema_200
-            and p > quote.ema_20 > quote.ema_50 > quote.ema_200
-        )
+        return bool(e20 and e50 and e200 and p > e20 > e50 > e200)
     if mode == "Alineación Bajista (20<50<200)":
-        return bool(
-            quote.ema_20 and quote.ema_50 and quote.ema_200
-            and p < quote.ema_20 < quote.ema_50 < quote.ema_200
-        )
+        return bool(e20 and e50 and e200 and p < e20 < e50 < e200)
     return True
 
 
@@ -283,8 +278,12 @@ def screen_stocks(
         if not _matches_numeric_bounds(rsi_val, active_filters.min_rsi, active_filters.max_rsi):
             continue
 
-        # 5c. EMA trend position, 52W drawdown, and upcoming earnings filters
-        if not _matches_ema_position(stock_quote, active_filters.ema_position):
+        # 5c. EMA trend position (Multi-TF), 52W drawdown, and upcoming earnings filters
+        if not _matches_ema_position(
+            stock_quote,
+            active_filters.ema_position,
+            timeframe=active_filters.ema_timeframe,
+        ):
             continue
         if not _matches_numeric_bounds(
             stock_quote.drawdown_52w_pct if stock_quote else None,
@@ -483,6 +482,7 @@ def results_to_dataframe(
     results: list[ScreenerStockResult],
     include_earnings: bool = True,
     rsi_timeframe: str = "1D",
+    ema_timeframe: str = "1D",
 ) -> pd.DataFrame:
     """Convert filtered stock results into a tabular pandas DataFrame for display or export."""
     rsi_col = f"RSI ({rsi_timeframe})"
@@ -511,9 +511,9 @@ def results_to_dataframe(
             "Pre-Market (%)": q.premarket_change_pct if q else None,
             "RVOL": q.rvol if q else None,
             rsi_col: round(q.get_rsi(rsi_timeframe), 1) if (q and q.get_rsi(rsi_timeframe) is not None) else None,
-            "Dist. EMA20 (%)": q.dist_ema20_pct if q else None,
-            "Dist. EMA50 (%)": q.dist_ema50_pct if q else None,
-            "Dist. EMA200 (%)": q.dist_ema200_pct if q else None,
+            "Dist. EMA20 (%)": q.get_ema_distance_pct(20, ema_timeframe) if q else None,
+            "Dist. EMA50 (%)": q.get_ema_distance_pct(50, ema_timeframe) if q else None,
+            "Dist. EMA200 (%)": q.get_ema_distance_pct(200, ema_timeframe) if q else None,
             "Drawdown 52W (%)": q.drawdown_52w_pct if q else None,
             "Vol. Monetario": q.effective_dollar_volume if q else None,
             "1W (%)": q.perf_1w if q else None,
@@ -565,7 +565,11 @@ def rsi_matrix_to_dataframe(results: list[ScreenerStockResult]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def etfs_to_dataframe(stock_result: ScreenerStockResult, rsi_timeframe: str = "1D") -> pd.DataFrame:
+def etfs_to_dataframe(
+    stock_result: ScreenerStockResult,
+    rsi_timeframe: str = "1D",
+    ema_timeframe: str = "1D",
+) -> pd.DataFrame:
     """Convert a selected stock's linked ETFs into a clean pandas DataFrame."""
     rsi_col = f"RSI ({rsi_timeframe})"
     rows: list[dict] = []
@@ -587,8 +591,8 @@ def etfs_to_dataframe(stock_result: ScreenerStockResult, rsi_timeframe: str = "1
                 "Pre-Market (%)": q.premarket_change_pct if q else None,
                 "RVOL": q.rvol if q else None,
                 rsi_col: round(rsi_val, 1) if rsi_val is not None else None,
-                "Dist. EMA50 (%)": q.dist_ema50_pct if q else None,
-                "Dist. EMA200 (%)": q.dist_ema200_pct if q else None,
+                "Dist. EMA50 (%)": q.get_ema_distance_pct(50, ema_timeframe) if q else None,
+                "Dist. EMA200 (%)": q.get_ema_distance_pct(200, ema_timeframe) if q else None,
                 "Drawdown 52W (%)": q.drawdown_52w_pct if q else None,
                 "Vol. Promedio": q.avg_volume if q else None,
                 "Vol. Monetario": q.effective_dollar_volume if q else None,
@@ -600,8 +604,11 @@ def etfs_to_dataframe(stock_result: ScreenerStockResult, rsi_timeframe: str = "1
     return pd.DataFrame(rows)
 
 
-def compute_ema_summary(results: list[ScreenerStockResult]) -> dict:
-    """Summarize EMA structure and 52-week drawdown stats across filtered stocks."""
+def compute_ema_summary(
+    results: list[ScreenerStockResult],
+    timeframe: str = "1D",
+) -> dict:
+    """Summarize EMA structure and 52-week drawdown stats for the requested timeframe."""
     bullish_aligned = 0
     bearish_aligned = 0
     above_ema200 = 0
@@ -614,13 +621,14 @@ def compute_ema_summary(results: list[ScreenerStockResult]) -> dict:
         if q is None or q.price is None:
             continue
         p = q.price
-        if q.ema_20 and q.ema_50 and q.ema_200:
-            if p > q.ema_20 > q.ema_50 > q.ema_200:
+        e20, e50, e200 = q.get_emas(timeframe)
+        if e20 and e50 and e200:
+            if p > e20 > e50 > e200:
                 bullish_aligned += 1
-            elif p < q.ema_20 < q.ema_50 < q.ema_200:
+            elif p < e20 < e50 < e200:
                 bearish_aligned += 1
-        if q.ema_200:
-            if p >= q.ema_200:
+        if e200:
+            if p >= e200:
                 above_ema200 += 1
             else:
                 below_ema200 += 1
@@ -632,6 +640,7 @@ def compute_ema_summary(results: list[ScreenerStockResult]) -> dict:
                 near_highs += 1
 
     return {
+        "timeframe": timeframe,
         "bullish_aligned": bullish_aligned,
         "bearish_aligned": bearish_aligned,
         "above_ema200": above_ema200,
@@ -641,11 +650,15 @@ def compute_ema_summary(results: list[ScreenerStockResult]) -> dict:
     }
 
 
-def ema_matrix_to_dataframe(results: list[ScreenerStockResult]) -> pd.DataFrame:
-    """Build dedicated EMA (20/50/200) and 52-week drawdown dataframe with linked ETFs."""
+def ema_matrix_to_dataframe(
+    results: list[ScreenerStockResult],
+    timeframe: str = "1D",
+) -> pd.DataFrame:
+    """Build dedicated Multi-TF EMA (20/50/200) and 52-week drawdown dataframe with linked ETFs."""
     rows: list[dict] = []
     for item in results:
         q = item.quote
+        e20, e50, e200 = q.get_emas(timeframe) if q else (None, None, None)
         long_etfs = [
             f"{e.definition.symbol} ({e.definition.leverage})"
             for e in item.etfs
@@ -663,13 +676,13 @@ def ema_matrix_to_dataframe(results: list[ScreenerStockResult]) -> pd.DataFrame:
                 "Sector": item.entry.sector,
                 "Precio": q.price if q else None,
                 "Moneda": q.currency if (q and q.currency) else "—",
-                "EMA20": round(q.ema_20, 2) if (q and q.ema_20 is not None) else None,
-                "Δ EMA20 (%)": q.dist_ema20_pct if q else None,
-                "EMA50": round(q.ema_50, 2) if (q and q.ema_50 is not None) else None,
-                "Δ EMA50 (%)": q.dist_ema50_pct if q else None,
-                "EMA200": round(q.ema_200, 2) if (q and q.ema_200 is not None) else None,
-                "Δ EMA200 (%)": q.dist_ema200_pct if q else None,
-                "Estructura": q.ema_trend_label if q else "N/D",
+                "EMA20": round(e20, 2) if e20 is not None else None,
+                "Δ EMA20 (%)": q.get_ema_distance_pct(20, timeframe) if q else None,
+                "EMA50": round(e50, 2) if e50 is not None else None,
+                "Δ EMA50 (%)": q.get_ema_distance_pct(50, timeframe) if q else None,
+                "EMA200": round(e200, 2) if e200 is not None else None,
+                "Δ EMA200 (%)": q.get_ema_distance_pct(200, timeframe) if q else None,
+                "Estructura": q.get_ema_trend_label(timeframe) if q else "N/D",
                 "Máx 52W": round(q.high_52w, 2) if (q and q.high_52w is not None) else None,
                 "Drawdown 52W (%)": q.drawdown_52w_pct if q else None,
                 "ETFs Long": ", ".join(long_etfs) if long_etfs else "—",
