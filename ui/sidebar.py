@@ -5,9 +5,11 @@ All controls operate purely on local cached data in milliseconds.
 
 from __future__ import annotations
 
+from typing import Optional
+
 import streamlit as st
 
-from core.models import ScreenerFilters, StockCatalogEntry, UserSettings
+from core.models import ETFCatalogEntry, ScreenerFilters, StockCatalogEntry, UserSettings
 
 
 def _reset_filter_state(settings: UserSettings) -> None:
@@ -50,16 +52,24 @@ def _reset_filter_state(settings: UserSettings) -> None:
 def render_sidebar(
     catalog_entries: list[StockCatalogEntry],
     settings: UserSettings,
+    etf_catalog: Optional[list[ETFCatalogEntry]] = None,
 ) -> ScreenerFilters:
     """Render sidebar filter controls and return a validated ScreenerFilters object."""
-    all_sectors = sorted({e.sector for e in catalog_entries})
+    etfs_list = etf_catalog or []
+    all_sectors = sorted(
+        {e.sector for e in catalog_entries} | {e.category for e in etfs_list if e.category}
+    )
     all_sub_segment_tags = sorted(
         {tag for e in catalog_entries for tag in e.sub_segment_tags},
         key=str.lower,
     )
-    all_platforms = sorted({p for e in catalog_entries for p in e.tradable_on})
+    all_platforms = sorted(
+        {p for e in catalog_entries for p in e.tradable_on}
+        | {p for e in etfs_list for p in e.tradable_on}
+    )
     all_leverages = sorted(
-        {etf.leverage for e in catalog_entries for etf in e.etfs},
+        {etf.leverage for e in catalog_entries for etf in e.etfs}
+        | {e.leverage for e in etfs_list if e.leverage},
         key=lambda s: float(s.rstrip("xX") or 0),
     )
 
@@ -73,14 +83,14 @@ def render_sidebar(
         search_query = st.text_input(
             "Buscar ticker, empresa o ETF",
             key="flt_search",
-            placeholder="Ej. NVDA, NVDL, Semiconductors...",
+            placeholder="Ej. NVDA, NVDL, QQQ, Semiconductors...",
         )
 
         sectors = st.multiselect(
-            "Sector",
+            "Sector / Categoría",
             options=all_sectors,
             key="flt_sectors",
-            placeholder="Todos los sectores",
+            placeholder="Todos los sectores y categorías",
         )
 
         sub_segment_tags = st.multiselect(

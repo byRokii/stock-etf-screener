@@ -15,12 +15,15 @@ import streamlit as st
 
 from core.cache import MarketCache
 from core.catalog import CatalogManager, SettingsManager
-from core.exporter import export_to_csv, export_to_markdown
+from core.exporter import export_combined_to_csv, export_combined_to_markdown
 from core.fetcher import MarketDataService
-from core.screener import compute_kpis, results_to_dataframe, screen_etfs, screen_stocks
-from ui.detail_panel import render_detail_panel
+from core.screener import (
+    combined_screener_to_dataframe,
+    compute_combined_kpis,
+    screen_etfs,
+    screen_stocks,
+)
 from ui.earnings_view import render_earnings_view
-from ui.etf_screener_view import render_etf_screener_view
 from ui.settings_view import render_settings_view
 from ui.sidebar import render_sidebar
 from ui.technical_view import render_technical_view
@@ -362,12 +365,17 @@ def main() -> None:
     settings_mgr, catalog_mgr, _, _ = _get_services()
     settings = st.session_state["user_settings"]
     catalog_entries = st.session_state["catalog_entries"]
+    etf_catalog = st.session_state.get("etf_catalog", [])
     quotes = st.session_state["quotes_cache"]
     earnings_map = st.session_state["earnings_cache"]
     meta = st.session_state["cache_metadata"]
 
     # Sidebar filters (always instant against local cache)
-    filters = render_sidebar(catalog_entries=catalog_entries, settings=settings)
+    filters = render_sidebar(
+        catalog_entries=catalog_entries,
+        settings=settings,
+        etf_catalog=etf_catalog,
+    )
 
     # Top header bar with live auto-refresh toggle, freshness badge & manual refresh button
     active_refresh_sec = settings.effective_auto_refresh_seconds
@@ -434,6 +442,11 @@ def main() -> None:
         earnings_map=earnings_map,
         filters=filters,
     )
+    etf_results = screen_etfs(
+        etf_entries=etf_catalog,
+        quotes=quotes,
+        filters=filters,
+    )
     rsi_tf = filters.rsi_timeframe
     ema_tf = filters.ema_timeframe
     rsi_col = f"RSI ({rsi_tf})"
@@ -449,12 +462,9 @@ def main() -> None:
             "Haz clic en **Actualizar** (arriba a la derecha) para poblar tu caché local."
         )
 
-    etf_catalog = st.session_state.get("etf_catalog", [])
-
-    tab_screener, tab_etfs, tab_tech, tab_earnings, tab_settings = st.tabs(
+    tab_screener, tab_tech, tab_earnings, tab_settings = st.tabs(
         [
-            "Screener (Padre → Hijos)",
-            f"Screener de ETFs ({len(etf_catalog)})",
+            "Acciones y ETFs",
             "Análisis Técnico",
             "Calendario Earnings",
             "Configuración y Catálogo",
@@ -462,20 +472,26 @@ def main() -> None:
     )
 
     with tab_screener:
-        kpis = compute_kpis(results)
+        if "main_asset_scope" not in st.session_state:
+            st.session_state["main_asset_scope"] = "Todos"
+        asset_scope = st.session_state.get("main_asset_scope") or "Todos"
+
+        visible_stocks = results if asset_scope in ("Todos", "Acciones") else []
+        visible_etfs = etf_results if asset_scope in ("Todos", "ETFs") else []
+        kpis = compute_combined_kpis(visible_stocks, visible_etfs)
 
         # KPI Cards Row
         k1, k2, k3, k4, k5 = st.columns(5)
         k1.metric(
-            "Acciones filtradas",
-            f"{kpis['filtered_stocks']}",
-            f"de {len(catalog_entries)} en catálogo",
+            "Activos filtrados",
+            f"{kpis['filtered_total']}",
+            f"{kpis['filtered_stocks']} acc. · {kpis['filtered_etfs']} ETFs (cat. {len(catalog_entries) + len(etf_catalog)})",
             delta_color="off",
         )
         k2.metric(
-            "ETFs vinculados activos",
-            f"{kpis['unique_etfs_count']}",
-            f"{kpis['liquid_etfs_count']} líquidos · {kpis['illiquid_etfs_count']} baja liq.",
+            "ETFs activos",
+            f"{kpis['filtered_etfs']}",
+            f"{kpis['liquid_etfs']} líquidos · {kpis['illiquid_etfs']} baja liq.",
             delta_color="off",
         )
         if kpis["top_gainer"]:
@@ -499,47 +515,66 @@ def main() -> None:
 
         st.markdown("")
 
-        # Export toolbar
-        exp_left, exp_c1, exp_c2, exp_c3 = st.columns([2.6, 0.9, 1.0, 1.0])
-        with exp_left:
-            st.markdown("#### Acciones Subyacentes (Selecciona una fila para ver sus ETFs)")
+        # Toolbar: asset scope selector + export buttons
+        has_rows = bool(visible_stocks or visible_etfs)
+        csv_data = export_combined_to_csv(
+            visible_stocks,
+            visible_etfs,
+            include_earnings=True,
+            rsi_timeframe=rsi_tf,
+            ema_timeframe=ema_tf,
+        )
+        md_data = export_combined_to_markdown(
+            visible_stocks,
+            visible_etfs,
+            last_updated=meta.get("last_market_refresh_at"),
+            include_earnings=True,
+            rsi_timeframe=rsi_tf,
+            ema_timeframe=ema_tf,
+        )
+
+        scope_col, exp_c1, exp_c2, exp_c3 = st.columns(
+            [2.4, 0.9, 1.0, 1.0],
+            vertical_alignment="center",
+        )
+        with scope_col:
+            st.segmented_control(
+                "Mostrar activos",
+                options=["Todos", "Acciones", "ETFs"],
+                key="main_asset_scope",
+                label_visibility="collapsed",
+            )
         with exp_c1:
-            csv_data = export_to_csv(results, include_earnings=True)
             st.download_button(
                 "Descargar CSV",
                 data=csv_data.encode("utf-8"),
-                file_name="stock_etf_screener.csv",
+                file_name="acciones_y_etfs.csv",
                 mime="text/csv",
                 width="stretch",
-                disabled=not results,
+                disabled=not has_rows,
             )
         with exp_c2:
-            md_data = export_to_markdown(
-                results,
-                last_updated=meta.get("last_market_refresh_at"),
-                include_earnings=True,
-                rsi_timeframe=rsi_tf,
-            )
             st.download_button(
                 "Descargar Markdown",
                 data=md_data.encode("utf-8"),
-                file_name="stock_etf_screener.md",
+                file_name="acciones_y_etfs.md",
                 mime="text/markdown",
                 width="stretch",
-                disabled=not results,
+                disabled=not has_rows,
             )
         with exp_c3:
             with st.popover("Copiar Markdown", width="stretch"):
                 st.caption("Usa el ícono de copiar en la esquina superior derecha del bloque:")
                 st.code(md_data, language="markdown")
 
-        if not results:
+        if not has_rows:
             st.info(
-                "Ninguna acción coincide con los filtros actuales. Ajusta los controles en el panel lateral."
+                "Ningún activo coincide con los filtros actuales. Ajusta los controles en el panel lateral."
             )
         else:
-            df = results_to_dataframe(
-                results,
+            df = combined_screener_to_dataframe(
+                visible_stocks,
+                visible_etfs,
                 include_earnings=True,
                 rsi_timeframe=rsi_tf,
                 ema_timeframe=ema_tf,
@@ -547,9 +582,10 @@ def main() -> None:
 
             col_config = {
                 "Ticker": st.column_config.TextColumn("Ticker", width="small", pinned=True),
-                "Empresa": st.column_config.TextColumn("Empresa", width="medium"),
-                "Sector": st.column_config.TextColumn("Sector", width="medium"),
-                "Sub-segmento": st.column_config.TextColumn("Sub-segmento", width="medium"),
+                "Tipo": st.column_config.TextColumn("Tipo", width="small"),
+                "Nombre": st.column_config.TextColumn("Nombre", width="large"),
+                "Sector / Cat.": st.column_config.TextColumn("Sector / Cat.", width="medium"),
+                "Sub-segmento / Ref.": st.column_config.TextColumn("Sub-segmento / Ref.", width="large"),
                 "Precio": st.column_config.NumberColumn("Precio", format="%,.2f"),
                 "Moneda": st.column_config.TextColumn("Moneda", width="small"),
                 "Cambio 1D (%)": st.column_config.NumberColumn("1D %", format="%+.2f%%"),
@@ -563,77 +599,27 @@ def main() -> None:
                 "Vol. Monetario": st.column_config.NumberColumn("Vol. Monetario", format="%,.0f"),
                 "1W (%)": st.column_config.NumberColumn("1W %", format="%+.2f%%"),
                 "1M (%)": st.column_config.NumberColumn("1M %", format="%+.2f%%"),
-                "ETFs": st.column_config.NumberColumn("ETFs", format="%d", width="small"),
-                "ETFs Líquidos": st.column_config.TextColumn("Líquidos", width="small"),
+                "ETFs / Liquidez": st.column_config.TextColumn("ETFs / Liq.", width="small"),
                 "Plataformas": st.column_config.TextColumn("Plataformas", width="medium"),
                 "Próximo Earnings": st.column_config.TextColumn("Earnings", width="medium"),
                 "EPS Est.": st.column_config.NumberColumn("EPS Est.", format="%.2f", width="small"),
             }
 
-            event = st.dataframe(
+            st.dataframe(
                 df,
                 width="stretch",
                 hide_index=True,
-                on_select="rerun",
-                selection_mode="single-row",
+                height=620,
                 column_config=col_config,
-                key="parent_stocks_table",
+                key="unified_assets_table",
             )
 
-            tickers_available = [r.entry.ticker for r in results]
-
-            selected_rows = []
-            if event is not None and hasattr(event, "selection"):
-                selected_rows = event.selection.get("rows", [])  # type: ignore[union-attr]
-
-            clicked_ticker = None
-            if selected_rows:
-                row_idx = selected_rows[0]
-                if 0 <= row_idx < len(results):
-                    clicked_ticker = results[row_idx].entry.ticker
-
-            if clicked_ticker and clicked_ticker != st.session_state.get("last_table_clicked_ticker"):
-                st.session_state["last_table_clicked_ticker"] = clicked_ticker
-                st.session_state["selected_stock_ticker"] = clicked_ticker
-                st.session_state["quick_stock_selector"] = clicked_ticker
-
-            if st.session_state.get("quick_stock_selector") not in tickers_available:
-                st.session_state["quick_stock_selector"] = tickers_available[0]
-                st.session_state["selected_stock_ticker"] = tickers_available[0]
-
-            # Quick selector synced with table for fast keyboard/click navigation
-            sel_col, _ = st.columns([1.6, 3.4])
-            with sel_col:
-                selected_ticker = st.selectbox(
-                    "Acción seleccionada para detalle de ETFs",
-                    options=tickers_available,
-                    key="quick_stock_selector",
-                )
-                st.session_state["selected_stock_ticker"] = selected_ticker
-
-            selected_result = next(r for r in results if r.entry.ticker == selected_ticker)
-            st.divider()
-            render_detail_panel(selected_result, rsi_timeframe=rsi_tf, ema_timeframe=ema_tf)
-
-    with tab_etfs:
-        render_etf_screener_view(
-            etf_catalog=etf_catalog,
-            quotes=quotes,
-            filters=filters,
-            last_updated=meta.get("last_market_refresh_at"),
-        )
-
     with tab_tech:
-        tech_etf_results = screen_etfs(
-            etf_entries=etf_catalog,
-            quotes=quotes,
-            filters=filters,
-        )
         render_technical_view(
             results=results,
             active_timeframe=rsi_tf,
             active_ema_timeframe=ema_tf,
-            etf_results=tech_etf_results,
+            etf_results=etf_results,
         )
 
     with tab_earnings:

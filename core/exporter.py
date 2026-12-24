@@ -7,7 +7,7 @@ import io
 from typing import Optional
 
 from core.models import ScreenerETFResult, ScreenerStockResult
-from core.screener import compute_etf_kpis, compute_kpis, resolve_earnings_info
+from core.screener import compute_combined_kpis, compute_etf_kpis, compute_kpis, resolve_earnings_info
 
 
 def _fmt_price(val: Optional[float]) -> str:
@@ -353,3 +353,241 @@ def export_etfs_to_markdown(
             + " |"
         )
     return "\n".join(lines) + "\n"
+
+
+def export_combined_to_csv(
+    stock_results: list[ScreenerStockResult],
+    etf_results: list[ScreenerETFResult],
+    include_earnings: bool = True,
+    rsi_timeframe: str = "1D",
+    ema_timeframe: str = "1D",
+) -> str:
+    """Export unified stocks + ETFs view to UTF-8 CSV string."""
+    output = io.StringIO()
+    fieldnames = [
+        "ticker",
+        "asset_type",
+        "name",
+        "sector_or_category",
+        "sub_segment_or_ref",
+        "price",
+        "currency",
+        "change_pct",
+        "premarket_change_pct",
+        "rvol",
+        f"rsi_{rsi_timeframe.lower()}",
+        f"dist_ema20_{ema_timeframe.lower()}_pct",
+        f"dist_ema50_{ema_timeframe.lower()}_pct",
+        f"dist_ema200_{ema_timeframe.lower()}_pct",
+        "drawdown_52w_pct",
+        "dollar_volume",
+        "perf_1w",
+        "perf_1m",
+        "etfs_or_liquidity",
+        "platforms",
+    ]
+    if include_earnings:
+        fieldnames.extend(["next_earnings_date", "eps_estimate"])
+
+    writer = csv.DictWriter(output, fieldnames=fieldnames)
+    writer.writeheader()
+
+    combined: list[tuple[bool, float, dict]] = []
+
+    for item in stock_results:
+        q = item.quote
+        e = item.earnings
+        earn_date, eps_est, _, _ = resolve_earnings_info(q, e)
+        rsi_val = q.get_rsi(rsi_timeframe) if q else None
+        d20 = q.get_ema_distance_pct(20, ema_timeframe) if q else None
+        d50 = q.get_ema_distance_pct(50, ema_timeframe) if q else None
+        d200 = q.get_ema_distance_pct(200, ema_timeframe) if q else None
+        row = {
+            "ticker": item.entry.ticker,
+            "asset_type": "Acción",
+            "name": item.entry.name,
+            "sector_or_category": item.entry.sector,
+            "sub_segment_or_ref": item.entry.sub_segment or "",
+            "price": round(q.price, 4) if (q and q.price is not None) else "",
+            "currency": q.currency if (q and q.currency) else "",
+            "change_pct": round(q.change_pct, 2) if (q and q.change_pct is not None) else "",
+            "premarket_change_pct": (
+                round(q.premarket_change_pct, 2) if (q and q.premarket_change_pct is not None) else ""
+            ),
+            "rvol": round(q.rvol, 2) if (q and q.rvol is not None) else "",
+            f"rsi_{rsi_timeframe.lower()}": round(rsi_val, 1) if rsi_val is not None else "",
+            f"dist_ema20_{ema_timeframe.lower()}_pct": d20 if d20 is not None else "",
+            f"dist_ema50_{ema_timeframe.lower()}_pct": d50 if d50 is not None else "",
+            f"dist_ema200_{ema_timeframe.lower()}_pct": d200 if d200 is not None else "",
+            "drawdown_52w_pct": q.drawdown_52w_pct if (q and q.drawdown_52w_pct is not None) else "",
+            "dollar_volume": (
+                round(q.effective_dollar_volume, 2)
+                if (q and q.effective_dollar_volume is not None)
+                else ""
+            ),
+            "perf_1w": round(q.perf_1w, 2) if (q and q.perf_1w is not None) else "",
+            "perf_1m": round(q.perf_1m, 2) if (q and q.perf_1m is not None) else "",
+            "etfs_or_liquidity": (
+                f"{item.liquid_etfs_count}/{item.total_etfs_count} líq."
+                if item.total_etfs_count > 0
+                else ""
+            ),
+            "platforms": "|".join(item.entry.tradable_on),
+        }
+        if include_earnings:
+            row["next_earnings_date"] = earn_date or ""
+            row["eps_estimate"] = round(eps_est, 4) if eps_est is not None else ""
+        has_chg = q is not None and q.change_pct is not None
+        chg_sort = q.change_pct if (q and q.change_pct is not None) else -9999.0
+        combined.append((has_chg, chg_sort, row))
+
+    for item in etf_results:
+        e = item.entry
+        q = item.quote
+        rsi_val = q.get_rsi(rsi_timeframe) if q else None
+        d20 = q.get_ema_distance_pct(20, ema_timeframe) if q else None
+        d50 = q.get_ema_distance_pct(50, ema_timeframe) if q else None
+        d200 = q.get_ema_distance_pct(200, ema_timeframe) if q else None
+        ref_parts = [f"{e.direction} {e.leverage}"]
+        if e.underlying:
+            ref_parts.append(e.underlying)
+        row = {
+            "ticker": e.symbol,
+            "asset_type": "ETF",
+            "name": e.name or e.symbol,
+            "sector_or_category": e.category,
+            "sub_segment_or_ref": " · ".join(ref_parts),
+            "price": round(q.price, 4) if (q and q.price is not None) else "",
+            "currency": q.currency if (q and q.currency) else "",
+            "change_pct": round(q.change_pct, 2) if (q and q.change_pct is not None) else "",
+            "premarket_change_pct": (
+                round(q.premarket_change_pct, 2) if (q and q.premarket_change_pct is not None) else ""
+            ),
+            "rvol": round(q.rvol, 2) if (q and q.rvol is not None) else "",
+            f"rsi_{rsi_timeframe.lower()}": round(rsi_val, 1) if rsi_val is not None else "",
+            f"dist_ema20_{ema_timeframe.lower()}_pct": d20 if d20 is not None else "",
+            f"dist_ema50_{ema_timeframe.lower()}_pct": d50 if d50 is not None else "",
+            f"dist_ema200_{ema_timeframe.lower()}_pct": d200 if d200 is not None else "",
+            "drawdown_52w_pct": q.drawdown_52w_pct if (q and q.drawdown_52w_pct is not None) else "",
+            "dollar_volume": (
+                round(q.effective_dollar_volume, 2)
+                if (q and q.effective_dollar_volume is not None)
+                else ""
+            ),
+            "perf_1w": round(q.perf_1w, 2) if (q and q.perf_1w is not None) else "",
+            "perf_1m": round(q.perf_1m, 2) if (q and q.perf_1m is not None) else "",
+            "etfs_or_liquidity": "OK" if item.is_liquid else "Baja liquidez",
+            "platforms": "|".join(e.tradable_on),
+        }
+        if include_earnings:
+            row["next_earnings_date"] = ""
+            row["eps_estimate"] = ""
+        has_chg = q is not None and q.change_pct is not None
+        chg_sort = q.change_pct if (q and q.change_pct is not None) else -9999.0
+        combined.append((has_chg, chg_sort, row))
+
+    combined.sort(key=lambda r: (r[0], r[1]), reverse=True)
+    for _, _, row in combined:
+        writer.writerow(row)
+    return output.getvalue()
+
+
+def export_combined_to_markdown(
+    stock_results: list[ScreenerStockResult],
+    etf_results: list[ScreenerETFResult],
+    last_updated: Optional[str] = None,
+    include_earnings: bool = True,
+    rsi_timeframe: str = "1D",
+    ema_timeframe: str = "1D",
+) -> str:
+    """Export unified stocks + ETFs results as a clean Markdown summary."""
+    kpis = compute_combined_kpis(stock_results, etf_results)
+    lines: list[str] = ["## Acciones y ETFs — Resumen Filtrado", ""]
+
+    meta_parts = [
+        f"**Total:** {kpis['filtered_total']} ({kpis['filtered_stocks']} acc. · {kpis['filtered_etfs']} ETFs)",
+        f"**ETFs líquidos:** {kpis['liquid_etfs']}/{kpis['filtered_etfs']}",
+        f"**RVOL >= 1.5:** {kpis['high_rvol_total']}",
+    ]
+    if last_updated:
+        meta_parts.append(f"**Actualizado:** `{last_updated}`")
+    lines.append(" | ".join(meta_parts))
+    lines.append("")
+
+    if not stock_results and not etf_results:
+        lines.append("_No hay activos que coincidan con los filtros actuales._")
+        return "\n".join(lines) + "\n"
+
+    headers = [
+        "Ticker",
+        "Tipo",
+        "Sector / Cat.",
+        "Precio",
+        "1D %",
+        "RVOL",
+        f"RSI ({rsi_timeframe})",
+        f"Δ EMA200 ({ema_timeframe})",
+        "DD 52W",
+        "Referencia / ETFs",
+    ]
+    if include_earnings:
+        headers.append("Earnings")
+    lines.append("| " + " | ".join(headers) + " |")
+    lines.append("| " + " | ".join(["---"] * len(headers)) + " |")
+
+    combined: list[tuple[bool, float, list[str]]] = []
+
+    for item in stock_results:
+        q = item.quote
+        e = item.earnings
+        earn_date, eps_est, _, _ = resolve_earnings_info(q, e)
+        rsi_val = q.get_rsi(rsi_timeframe) if q else None
+        cells = [
+            f"**{item.entry.ticker}**",
+            "Acción",
+            item.entry.sector,
+            _fmt_price(q.price if q else None),
+            _fmt_pct(q.change_pct if q else None),
+            _fmt_rvol(q.rvol if q else None),
+            f"{rsi_val:.1f}" if rsi_val is not None else "N/D",
+            _fmt_pct(q.get_ema_distance_pct(200, ema_timeframe) if q else None),
+            _fmt_pct(q.drawdown_52w_pct if q else None),
+            item.entry.sub_segment or "—",
+        ]
+        if include_earnings:
+            earn_str = earn_date or "—"
+            if eps_est is not None:
+                earn_str += f" (EPS {eps_est:.2f})"
+            cells.append(earn_str)
+        has_chg = q is not None and q.change_pct is not None
+        chg_sort = q.change_pct if (q and q.change_pct is not None) else -9999.0
+        combined.append((has_chg, chg_sort, cells))
+
+    for item in etf_results:
+        e = item.entry
+        q = item.quote
+        rsi_val = q.get_rsi(rsi_timeframe) if q else None
+        ref = f"{e.direction} {e.leverage}" + (f" · {e.underlying}" if e.underlying else "")
+        cells = [
+            f"**{e.symbol}**",
+            "ETF",
+            e.category,
+            _fmt_price(q.price if q else None),
+            _fmt_pct(q.change_pct if q else None),
+            _fmt_rvol(q.rvol if q else None),
+            f"{rsi_val:.1f}" if rsi_val is not None else "N/D",
+            _fmt_pct(q.get_ema_distance_pct(200, ema_timeframe) if q else None),
+            _fmt_pct(q.drawdown_52w_pct if q else None),
+            ref,
+        ]
+        if include_earnings:
+            cells.append("—")
+        has_chg = q is not None and q.change_pct is not None
+        chg_sort = q.change_pct if (q and q.change_pct is not None) else -9999.0
+        combined.append((has_chg, chg_sort, cells))
+
+    combined.sort(key=lambda r: (r[0], r[1]), reverse=True)
+    for _, _, cells in combined:
+        lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines) + "\n"
+

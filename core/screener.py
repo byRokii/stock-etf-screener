@@ -838,9 +838,14 @@ def screen_etfs(
     selected_platforms = set(active_filters.tradable_on)
 
     # Allow workspace-level category/direction/leverage overrides or fall back to sidebar filters
-    selected_categories = set(categories or [])
+    selected_categories = set(categories) if categories is not None else set(active_filters.sectors)
     selected_directions = set(directions) if directions is not None else set(active_filters.etf_directions)
     selected_leverages = set(leverages) if leverages is not None else set(active_filters.etf_leverages)
+    sub_query = active_filters.sub_segment_query.strip().lower()
+
+    # ETFs do not report quarterly earnings; exclude when user explicitly filters for upcoming earnings
+    if active_filters.earnings_within_days is not None:
+        return []
 
     results: list[ScreenerETFResult] = []
     for entry in etf_entries:
@@ -860,8 +865,25 @@ def screen_etfs(
             if query not in haystack:
                 continue
 
+        if active_filters.only_with_single_stock_etf and entry.type != "Single-Stock":
+            continue
         if selected_categories and entry.category not in selected_categories:
             continue
+        if sub_query or active_filters.sub_segment_tags:
+            sub_haystack = " ".join(
+                [
+                    (entry.sub_segment or "").lower(),
+                    entry.underlying.lower(),
+                    entry.category.lower(),
+                    entry.name.lower(),
+                ]
+            )
+            if sub_query and sub_query not in sub_haystack:
+                continue
+            if active_filters.sub_segment_tags and not any(
+                tag.strip().lower() in sub_haystack for tag in active_filters.sub_segment_tags
+            ):
+                continue
         if selected_directions and entry.direction not in selected_directions:
             continue
         if selected_leverages and entry.leverage not in selected_leverages:
@@ -1213,3 +1235,161 @@ def combined_ema_matrix_to_dataframe(
             }
         )
     return pd.DataFrame(rows)
+
+
+def compute_combined_kpis(
+    stock_results: list[ScreenerStockResult],
+    etf_results: list[ScreenerETFResult],
+) -> dict:
+    """Compute unified top-level KPI summary metrics across stocks and ETFs together."""
+    filtered_stocks = len(stock_results)
+    filtered_etfs = len(etf_results)
+    liquid_etfs = sum(1 for r in etf_results if r.is_liquid)
+    illiquid_etfs = filtered_etfs - liquid_etfs
+
+    high_rvol_stocks = 0
+    high_rvol_etfs = 0
+    gainer: Optional[tuple[str, float]] = None
+    loser: Optional[tuple[str, float]] = None
+
+    for row in stock_results:
+        q = row.quote
+        if q is None:
+            continue
+        if q.change_pct is not None:
+            if gainer is None or q.change_pct > gainer[1]:
+                gainer = (row.entry.ticker, q.change_pct)
+            if loser is None or q.change_pct < loser[1]:
+                loser = (row.entry.ticker, q.change_pct)
+        if q.rvol is not None and q.rvol >= 1.5:
+            high_rvol_stocks += 1
+
+    for row in etf_results:
+        q = row.quote
+        if q is None:
+            continue
+        if q.change_pct is not None:
+            if gainer is None or q.change_pct > gainer[1]:
+                gainer = (row.entry.symbol, q.change_pct)
+            if loser is None or q.change_pct < loser[1]:
+                loser = (row.entry.symbol, q.change_pct)
+        if q.rvol is not None and q.rvol >= 1.5:
+            high_rvol_etfs += 1
+
+    return {
+        "filtered_total": filtered_stocks + filtered_etfs,
+        "filtered_stocks": filtered_stocks,
+        "filtered_etfs": filtered_etfs,
+        "liquid_etfs": liquid_etfs,
+        "illiquid_etfs": illiquid_etfs,
+        "top_gainer": gainer,
+        "top_loser": loser,
+        "high_rvol_total": high_rvol_stocks + high_rvol_etfs,
+        "high_rvol_stocks": high_rvol_stocks,
+        "high_rvol_etfs": high_rvol_etfs,
+    }
+
+
+def combined_screener_to_dataframe(
+    stock_results: list[ScreenerStockResult],
+    etf_results: list[ScreenerETFResult],
+    include_earnings: bool = True,
+    rsi_timeframe: str = "1D",
+    ema_timeframe: str = "1D",
+) -> pd.DataFrame:
+    """Build unified tabular DataFrame combining screened stocks and ETFs sorted by 1D %."""
+    rsi_col = f"RSI ({rsi_timeframe})"
+    combined_rows: list[tuple[bool, float, dict]] = []
+
+    for item in stock_results:
+        q = item.quote
+        e = item.earnings
+        earn_date, eps_est, days_left, _ = resolve_earnings_info(q, e)
+        if earn_date and days_left is not None:
+            earn_display = f"{earn_date} ({days_left}d)"
+        elif earn_date:
+            earn_display = earn_date
+        else:
+            earn_display = "—"
+
+        etf_status = (
+            f"{item.liquid_etfs_count}/{item.total_etfs_count} líq."
+            if item.total_etfs_count > 0
+            else "—"
+        )
+        rsi_val = q.get_rsi(rsi_timeframe) if q else None
+        row: dict = {
+            "Ticker": item.entry.ticker,
+            "Tipo": "Acción",
+            "Nombre": item.entry.name,
+            "Sector / Cat.": item.entry.sector,
+            "Sub-segmento / Ref.": item.entry.sub_segment or "—",
+            "Precio": q.price if q else None,
+            "Moneda": q.currency if (q and q.currency) else "—",
+            "Cambio 1D (%)": q.change_pct if q else None,
+            "Pre-Market (%)": q.premarket_change_pct if q else None,
+            "RVOL": q.rvol if q else None,
+            rsi_col: round(rsi_val, 1) if rsi_val is not None else None,
+            "Dist. EMA20 (%)": q.get_ema_distance_pct(20, ema_timeframe) if q else None,
+            "Dist. EMA50 (%)": q.get_ema_distance_pct(50, ema_timeframe) if q else None,
+            "Dist. EMA200 (%)": q.get_ema_distance_pct(200, ema_timeframe) if q else None,
+            "Drawdown 52W (%)": q.drawdown_52w_pct if q else None,
+            "Vol. Monetario": q.effective_dollar_volume if q else None,
+            "1W (%)": q.perf_1w if q else None,
+            "1M (%)": q.perf_1m if q else None,
+            "ETFs / Liquidez": etf_status,
+            "Plataformas": ", ".join(item.entry.tradable_on),
+        }
+        if include_earnings:
+            row["Próximo Earnings"] = earn_display
+            row["EPS Est."] = round(eps_est, 2) if eps_est is not None else None
+
+        has_chg = q is not None and q.change_pct is not None
+        chg_sort = q.change_pct if (q and q.change_pct is not None) else -9999.0
+        combined_rows.append((has_chg, chg_sort, row))
+
+    for item in etf_results:
+        e = item.entry
+        q = item.quote
+        rsi_val = q.get_rsi(rsi_timeframe) if q else None
+        ref_parts = [f"{e.direction} {e.leverage}"]
+        if e.underlying:
+            ref_parts.append(e.underlying)
+        elif e.sub_segment:
+            ref_parts.append(e.sub_segment)
+        ref_str = " · ".join(ref_parts)
+        liq_badge = "OK" if item.is_liquid else "⚠ Baja liq."
+
+        row = {
+            "Ticker": e.symbol,
+            "Tipo": "ETF",
+            "Nombre": e.name or e.symbol,
+            "Sector / Cat.": e.category,
+            "Sub-segmento / Ref.": ref_str,
+            "Precio": q.price if q else None,
+            "Moneda": q.currency if (q and q.currency) else "—",
+            "Cambio 1D (%)": q.change_pct if q else None,
+            "Pre-Market (%)": q.premarket_change_pct if q else None,
+            "RVOL": q.rvol if q else None,
+            rsi_col: round(rsi_val, 1) if rsi_val is not None else None,
+            "Dist. EMA20 (%)": q.get_ema_distance_pct(20, ema_timeframe) if q else None,
+            "Dist. EMA50 (%)": q.get_ema_distance_pct(50, ema_timeframe) if q else None,
+            "Dist. EMA200 (%)": q.get_ema_distance_pct(200, ema_timeframe) if q else None,
+            "Drawdown 52W (%)": q.drawdown_52w_pct if q else None,
+            "Vol. Monetario": q.effective_dollar_volume if q else None,
+            "1W (%)": q.perf_1w if q else None,
+            "1M (%)": q.perf_1m if q else None,
+            "ETFs / Liquidez": liq_badge,
+            "Plataformas": ", ".join(e.tradable_on) if e.tradable_on else (e.bitunix_ticker or "—"),
+        }
+        if include_earnings:
+            row["Próximo Earnings"] = "—"
+            row["EPS Est."] = None
+
+        has_chg = q is not None and q.change_pct is not None
+        chg_sort = q.change_pct if (q and q.change_pct is not None) else -9999.0
+        combined_rows.append((has_chg, chg_sort, row))
+
+    combined_rows.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return pd.DataFrame([r[2] for r in combined_rows])
+

@@ -871,3 +871,109 @@ def test_standalone_etf_catalog_bitunix_mapping_and_screener(tmp_path: Path) -> 
     assert "MSTUUSDT" in csv_out
     assert "**SOXL**" in md_out
 
+
+def test_combined_stocks_and_etfs_screener_kpis_and_export() -> None:
+    from core.exporter import export_combined_to_csv, export_combined_to_markdown
+    from core.models import ETFCatalogEntry
+    from core.screener import (
+        combined_screener_to_dataframe,
+        compute_combined_kpis,
+        screen_etfs,
+        screen_stocks,
+    )
+
+    stocks = [
+        StockCatalogEntry(
+            ticker="NVDA",
+            name="NVIDIA Corp",
+            sector="Semiconductors",
+            sub_segment="GPUs IA",
+            tradable_on=["NASDAQ", "Bitunix"],
+            etfs=[ETFDefinition(symbol="NVDL", type="Single-Stock", leverage="2x", direction="Long", daily_reset=True)],
+        )
+    ]
+    etfs = [
+        ETFCatalogEntry(
+            symbol="NVDL",
+            name="GraniteShares 2x Long NVDA Daily ETF",
+            category="Single-Stock",
+            type="Single-Stock",
+            direction="Long",
+            leverage="2x",
+            daily_reset=True,
+            underlying="NVDA",
+            proxy_symbol="NVDA",
+            tradable_on=["NASDAQ", "Bitunix"],
+            bitunix_ticker="NVDLUSDT",
+            linked_stocks=["NVDA"],
+        ),
+        ETFCatalogEntry(
+            symbol="QQQ",
+            name="Invesco QQQ Trust",
+            category="Índice",
+            type="Index",
+            direction="Long",
+            leverage="1x",
+            daily_reset=False,
+            underlying="Nasdaq-100",
+            tradable_on=["NASDAQ", "Bitunix"],
+            bitunix_ticker="QQQUSDT",
+        ),
+    ]
+    quotes = {
+        "NVDA": MarketQuote(
+            symbol="NVDA", asset_kind="stock", price=140.0, change_pct=3.5, rvol=1.8, currency="USD", rsi_1d=61.0
+        ),
+        "NVDL": MarketQuote(
+            symbol="NVDL",
+            asset_kind="etf",
+            price=65.0,
+            change_pct=7.0,
+            rvol=2.1,
+            avg_volume=5_000_000,
+            dollar_volume=300_000_000,
+            currency="USD",
+            rsi_1d=64.0,
+        ),
+        "QQQ": MarketQuote(
+            symbol="QQQ",
+            asset_kind="etf",
+            price=510.0,
+            change_pct=-1.2,
+            rvol=0.9,
+            avg_volume=25_000_000,
+            dollar_volume=12_000_000_000,
+            currency="USD",
+            rsi_1d=49.0,
+        ),
+    }
+
+    flt = ScreenerFilters()
+    s_res = screen_stocks(stocks, quotes, {}, flt)
+    e_res = screen_etfs(etfs, quotes, flt)
+
+    kpis = compute_combined_kpis(s_res, e_res)
+    assert kpis["filtered_total"] == 3
+    assert kpis["filtered_stocks"] == 1
+    assert kpis["filtered_etfs"] == 2
+    assert kpis["top_gainer"] == ("NVDL", 7.0)
+    assert kpis["top_loser"] == ("QQQ", -1.2)
+    assert kpis["high_rvol_total"] == 2
+
+    df = combined_screener_to_dataframe(s_res, e_res)
+    assert list(df["Ticker"]) == ["NVDL", "NVDA", "QQQ"]
+    assert list(df["Tipo"]) == ["ETF", "Acción", "ETF"]
+
+    # Unified sidebar filter: sectors/categories + single-stock + earnings
+    assert [r.entry.symbol for r in screen_etfs(etfs, quotes, ScreenerFilters(sectors=["Índice"]))] == ["QQQ"]
+    assert [r.entry.symbol for r in screen_etfs(etfs, quotes, ScreenerFilters(only_with_single_stock_etf=True))] == ["NVDL"]
+    assert screen_etfs(etfs, quotes, ScreenerFilters(earnings_within_days=7)) == []
+
+    csv_out = export_combined_to_csv(s_res, e_res)
+    md_out = export_combined_to_markdown(s_res, e_res)
+    assert "NVDL,ETF," in csv_out
+    assert "NVDA,Acción," in csv_out
+    assert "## Acciones y ETFs" in md_out
+    assert "**NVDL**" in md_out and "**NVDA**" in md_out
+
+
