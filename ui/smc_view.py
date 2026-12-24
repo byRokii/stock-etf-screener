@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import html
 from datetime import datetime
 from typing import Optional
 
 import altair as alt
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 from core.cache import MarketCache
 from core.fetcher import MarketDataService
@@ -80,6 +82,8 @@ def _build_smc_candlestick_chart(
     show_fvgs: bool = True,
     show_liquidity: bool = True,
     show_volume: bool = True,
+    asset_name: str = "",
+    currency: Optional[str] = None,
 ) -> alt.VConcatChart | alt.LayerChart:
     """Build a dark-mode interactive Altair OHLCV candlestick chart with SMC overlays."""
     ordered = sorted(candles, key=lambda c: c.timestamp)
@@ -368,6 +372,27 @@ def _build_smc_candlestick_chart(
 
     price_chart = alt.layer(*layers).properties(height=420)
 
+    ccy = (currency or "USD").upper()
+    px_str = (
+        f"{analysis.last_price:,.0f} {ccy}"
+        if (analysis.last_price is not None and ccy in ("KRW", "JPY") and abs(analysis.last_price) >= 100)
+        else f"{analysis.last_price:,.2f} {ccy}"
+        if analysis.last_price is not None
+        else ""
+    )
+    sub_parts = [p for p in [asset_name, f"Estructura {analysis.structure_bias}", px_str] if p]
+    chart_title = alt.TitleParams(
+        text=f"{analysis.symbol}  ·  {timeframe}",
+        subtitle=" · ".join(sub_parts) if sub_parts else None,
+        anchor="start",
+        fontSize=17,
+        fontWeight="bold",
+        color="#F8FAFC",
+        subtitleColor="#94A3B8",
+        subtitleFontSize=11,
+        offset=10,
+    )
+
     if show_volume:
         vol_chart = (
             alt.Chart(df)
@@ -383,16 +408,175 @@ def _build_smc_candlestick_chart(
             )
             .properties(height=95)
         )
-        return (
-            alt.vconcat(price_chart, vol_chart, spacing=6)
-            .configure_view(strokeWidth=0)
-            .configure_axis(labelColor="#94A3B8", titleColor="#94A3B8", gridColor="#1E293B")
-        )
+        base_chart = alt.vconcat(price_chart, vol_chart, spacing=6).properties(title=chart_title)
+    else:
+        base_chart = price_chart.properties(title=chart_title)
 
     return (
-        price_chart.configure_view(strokeWidth=0)
+        base_chart.configure(
+            background="#0E1117",
+            padding={"left": 14, "right": 16, "top": 14, "bottom": 12},
+        )
+        .configure_view(strokeWidth=0, fill="#0E1117")
         .configure_axis(labelColor="#94A3B8", titleColor="#94A3B8", gridColor="#1E293B")
     )
+
+
+def _render_chart_export_toolbar(symbol: str, timeframe: str) -> None:
+    """Render 1-click 'Copiar imagen (PNG)' and 'Descargar PNG' buttons targeting the SMC chart canvas."""
+    safe_sym = html.escape(symbol, quote=True)
+    safe_tf = html.escape(timeframe, quote=True)
+    filename = f"{symbol}_{timeframe}_SMC.png".replace(" ", "_")
+    safe_fn = html.escape(filename, quote=True)
+
+    widget_html = f"""
+    <div style="display:flex;align-items:center;gap:8px;font-family:system-ui,-apple-system,sans-serif;padding:2px 0;">
+      <button id="btn-copy-png" type="button" style="
+        background:#00D4AA;color:#0B0F19;border:none;border-radius:8px;
+        padding:6px 14px;font-size:12.5px;font-weight:700;cursor:pointer;
+        display:inline-flex;align-items:center;gap:6px;transition:opacity .15s;">
+        📋 Copiar imagen (PNG)
+      </button>
+      <button id="btn-dl-png" type="button" style="
+        background:#1E293B;color:#F8FAFC;border:1px solid #334155;border-radius:8px;
+        padding:6px 14px;font-size:12.5px;font-weight:600;cursor:pointer;
+        display:inline-flex;align-items:center;gap:6px;transition:opacity .15s;">
+        ⬇ Descargar PNG
+      </button>
+      <span id="png-status" style="font-size:12px;color:#94A3B8;margin-left:4px;"></span>
+    </div>
+    <script>
+      (function() {{
+        const statusEl = document.getElementById('png-status');
+        const filename = "{safe_fn}";
+        const bgColor = "#0E1117";
+
+        function setStatus(msg, color) {{
+          statusEl.textContent = msg;
+          statusEl.style.color = color || "#94A3B8";
+        }}
+
+        function findSmcChartElement() {{
+          const doc = window.parent.document;
+          const anchor = doc.getElementById('smc-chart-anchor');
+          const allEmbeds = Array.from(doc.querySelectorAll('.vega-embed'));
+          if (anchor) {{
+            for (const el of allEmbeds) {{
+              if (anchor.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) {{
+                const c = el.querySelector('canvas');
+                if (c) return {{ type: 'canvas', node: c }};
+                const s = el.querySelector('svg');
+                if (s) return {{ type: 'svg', node: s }};
+              }}
+            }}
+          }}
+          // Fallback: last visible Vega chart on page
+          for (let i = allEmbeds.length - 1; i >= 0; i--) {{
+            const c = allEmbeds[i].querySelector('canvas');
+            if (c && c.width > 0) return {{ type: 'canvas', node: c }};
+            const s = allEmbeds[i].querySelector('svg');
+            if (s) return {{ type: 'svg', node: s }};
+          }}
+          return null;
+        }}
+
+        function renderToPngBlob(target) {{
+          return new Promise((resolve, reject) => {{
+            if (!target) {{
+              reject(new Error("No se encontró el gráfico en pantalla."));
+              return;
+            }}
+            if (target.type === 'canvas') {{
+              const src = target.node;
+              const out = document.createElement('canvas');
+              out.width = src.width;
+              out.height = src.height;
+              const ctx = out.getContext('2d');
+              ctx.fillStyle = bgColor;
+              ctx.fillRect(0, 0, out.width, out.height);
+              ctx.drawImage(src, 0, 0);
+              out.toBlob((blob) => blob ? resolve(blob) : reject(new Error("Error generando PNG.")), 'image/png');
+            }} else {{
+              const svg = target.node;
+              const rect = svg.getBoundingClientRect();
+              const scale = 2;
+              const xml = new XMLSerializer().serializeToString(svg);
+              const svgBlob = new Blob([xml], {{ type: 'image/svg+xml;charset=utf-8' }});
+              const url = URL.createObjectURL(svgBlob);
+              const img = new Image();
+              img.onload = () => {{
+                const out = document.createElement('canvas');
+                out.width = Math.max(1, Math.round(rect.width * scale));
+                out.height = Math.max(1, Math.round(rect.height * scale));
+                const ctx = out.getContext('2d');
+                ctx.fillStyle = bgColor;
+                ctx.fillRect(0, 0, out.width, out.height);
+                ctx.scale(scale, scale);
+                ctx.drawImage(img, 0, 0);
+                URL.revokeObjectURL(url);
+                out.toBlob((blob) => blob ? resolve(blob) : reject(new Error("Error generando PNG.")), 'image/png');
+              }};
+              img.onerror = () => {{ URL.revokeObjectURL(url); reject(new Error("Error leyendo SVG.")); }};
+              img.src = url;
+            }}
+          }});
+        }}
+
+        function triggerDownload(blob) {{
+          const url = URL.createObjectURL(blob);
+          const a = window.parent.document.createElement('a');
+          a.href = url;
+          a.download = filename;
+          window.parent.document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1500);
+        }}
+
+        document.getElementById('btn-dl-png').addEventListener('click', async () => {{
+          try {{
+            setStatus("Generando PNG...", "#CBD5E1");
+            const blob = await renderToPngBlob(findSmcChartElement());
+            triggerDownload(blob);
+            setStatus("✓ Descargado " + filename, "#00E676");
+          }} catch (err) {{
+            setStatus("Error: " + err.message, "#FF5252");
+          }}
+        }});
+
+        document.getElementById('btn-copy-png').addEventListener('click', async () => {{
+          try {{
+            setStatus("Copiando imagen...", "#CBD5E1");
+            const blob = await renderToPngBlob(findSmcChartElement());
+            const parentWin = window.parent;
+            const clip = (parentWin && parentWin.navigator && parentWin.navigator.clipboard)
+              ? parentWin.navigator.clipboard
+              : navigator.clipboard;
+            const ClipItem = (parentWin && parentWin.ClipboardItem) ? parentWin.ClipboardItem : window.ClipboardItem;
+            if (clip && typeof clip.write === 'function' && ClipItem) {{
+              await clip.write([new ClipItem({{ 'image/png': blob }})]);
+              setStatus("✓ Imagen PNG copiada ({safe_sym} · {safe_tf}) — pega con Ctrl+V", "#00E676");
+            }} else {{
+              triggerDownload(blob);
+              setStatus("PNG descargado (tu navegador no permitió copia directa)", "#FBBF24");
+            }}
+          }} catch (err) {{
+            try {{
+              const blob = await renderToPngBlob(findSmcChartElement());
+              triggerDownload(blob);
+              setStatus("PNG descargado (el navegador restringió portapapeles)", "#FBBF24");
+            }} catch (err2) {{
+              setStatus("Error: " + err2.message, "#FF5252");
+            }}
+          }}
+        }});
+      }})();
+    </script>
+    """
+    if hasattr(st, "iframe"):
+        st.iframe(widget_html, height=44)
+    else:
+        components.html(widget_html, height=44)
 
 
 def _render_smc_detail_header(analysis: SMCAnalysis, quote: Optional[MarketQuote], meta: dict[str, str]) -> None:
@@ -787,7 +971,10 @@ def render_smc_view(
 
     sel_analysis = analysis_by_sym[selected_sym]
     sel_candles = ohlcv_map[selected_sym]
-    _render_smc_detail_header(sel_analysis, quote=quotes.get(selected_sym), meta=asset_meta.get(selected_sym, {}))
+    sel_quote = quotes.get(selected_sym)
+    sel_meta = asset_meta.get(selected_sym, {})
+    _render_smc_detail_header(sel_analysis, quote=sel_quote, meta=sel_meta)
+    _render_chart_export_toolbar(symbol=selected_sym, timeframe=smc_tf)
 
     chart = _build_smc_candlestick_chart(
         candles=sel_candles,
@@ -799,5 +986,8 @@ def render_smc_view(
         show_fvgs=show_fvgs,
         show_liquidity=show_liq,
         show_volume=show_vol,
+        asset_name=sel_meta.get("name", ""),
+        currency=sel_quote.currency if sel_quote else None,
     )
-    st.altair_chart(chart, width="stretch")
+    st.markdown('<div id="smc-chart-anchor" style="height:0;margin:0;padding:0;"></div>', unsafe_allow_html=True)
+    st.altair_chart(chart, width="stretch", theme=None)
