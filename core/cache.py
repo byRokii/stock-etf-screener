@@ -8,9 +8,9 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
-from core.models import EarningsInfo, MarketQuote, NewsItem, get_runtime_dir, utc_now_iso
+from core.models import EarningsInfo, MarketQuote, NewsItem, OHLCVCandle, get_runtime_dir, utc_now_iso
 
 
 class MarketCache:
@@ -99,6 +99,21 @@ class MarketCache:
                     news_json TEXT NOT NULL DEFAULT '[]',
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS ohlcv_candles (
+                    symbol TEXT NOT NULL,
+                    timeframe TEXT NOT NULL,
+                    timestamp INTEGER NOT NULL,
+                    open REAL NOT NULL,
+                    high REAL NOT NULL,
+                    low REAL NOT NULL,
+                    close REAL NOT NULL,
+                    volume REAL NOT NULL DEFAULT 0,
+                    PRIMARY KEY (symbol, timeframe, timestamp)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_ohlcv_symbol_tf
+                    ON ohlcv_candles(symbol, timeframe, timestamp ASC);
 
                 CREATE TABLE IF NOT EXISTS cache_metadata (
                     key TEXT PRIMARY KEY,
@@ -435,3 +450,141 @@ class MarketCache:
         with self._connect() as conn:
             row = conn.execute("SELECT COUNT(1) AS cnt FROM market_quotes").fetchone()
         return bool(row and row["cnt"] > 0)
+
+    def upsert_ohlcv_batch(
+        self,
+        candles_by_symbol: dict[str, list[OHLCVCandle]],
+        timeframe: str,
+        max_bars: int = 450,
+    ) -> int:
+        """Replace/store OHLCV candlestick series for multiple symbols in a single fast transaction."""
+        tf = timeframe.strip().upper()
+        if not candles_by_symbol:
+            return 0
+        now = utc_now_iso()
+        stored_symbols = 0
+        with self._connect() as conn:
+            for raw_sym, bars in candles_by_symbol.items():
+                if not bars:
+                    continue
+                sym = raw_sym.strip().upper()
+                trimmed = bars[-max_bars:] if len(bars) > max_bars else bars
+                conn.execute(
+                    "DELETE FROM ohlcv_candles WHERE symbol = ? AND timeframe = ?",
+                    (sym, tf),
+                )
+                conn.executemany(
+                    """
+                    INSERT OR REPLACE INTO ohlcv_candles (
+                        symbol, timeframe, timestamp, open, high, low, close, volume
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (sym, tf, int(c.timestamp), float(c.open), float(c.high), float(c.low), float(c.close), float(c.volume))
+                        for c in trimmed
+                    ],
+                )
+                stored_symbols += 1
+            if stored_symbols > 0:
+                conn.execute(
+                    "INSERT OR REPLACE INTO cache_metadata(key, value) VALUES (?, ?)",
+                    (f"last_ohlcv_refresh_{tf}", now),
+                )
+        return stored_symbols
+
+    def upsert_ohlcv(
+        self,
+        symbol: str,
+        timeframe: str,
+        candles: list[OHLCVCandle],
+        max_bars: int = 450,
+    ) -> int:
+        """Store OHLCV candlestick series for a single symbol and timeframe."""
+        if not candles:
+            return 0
+        self.upsert_ohlcv_batch({symbol: candles}, timeframe=timeframe, max_bars=max_bars)
+        return len(candles)
+
+    def get_ohlcv(self, symbol: str, timeframe: str) -> list[OHLCVCandle]:
+        """Load cached OHLCV bars for one symbol and timeframe ordered chronologically."""
+        sym = symbol.strip().upper()
+        tf = timeframe.strip().upper()
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT timestamp, open, high, low, close, volume
+                FROM ohlcv_candles
+                WHERE symbol = ? AND timeframe = ?
+                ORDER BY timestamp ASC
+                """,
+                (sym, tf),
+            ).fetchall()
+        return [
+            OHLCVCandle(
+                timestamp=int(r["timestamp"]),
+                open=float(r["open"]),
+                high=float(r["high"]),
+                low=float(r["low"]),
+                close=float(r["close"]),
+                volume=float(r["volume"]),
+            )
+            for r in rows
+        ]
+
+    def get_ohlcv_batch(
+        self,
+        symbols: Iterable[str],
+        timeframe: str,
+    ) -> dict[str, list[OHLCVCandle]]:
+        """Load cached OHLCV bars for a set of symbols in one query."""
+        tf = timeframe.strip().upper()
+        clean_syms = sorted({s.strip().upper() for s in symbols if s and s.strip()})
+        if not clean_syms:
+            return {}
+        result: dict[str, list[OHLCVCandle]] = {}
+        # Chunk IN clauses to stay comfortably below SQLite parameter limits
+        with self._connect() as conn:
+            for start in range(0, len(clean_syms), 400):
+                batch = clean_syms[start : start + 400]
+                placeholders = ",".join("?" for _ in batch)
+                rows = conn.execute(
+                    f"""
+                    SELECT symbol, timestamp, open, high, low, close, volume
+                    FROM ohlcv_candles
+                    WHERE timeframe = ? AND symbol IN ({placeholders})
+                    ORDER BY symbol ASC, timestamp ASC
+                    """,
+                    [tf, *batch],
+                ).fetchall()
+                for r in rows:
+                    sym = str(r["symbol"])
+                    result.setdefault(sym, []).append(
+                        OHLCVCandle(
+                            timestamp=int(r["timestamp"]),
+                            open=float(r["open"]),
+                            high=float(r["high"]),
+                            low=float(r["low"]),
+                            close=float(r["close"]),
+                            volume=float(r["volume"]),
+                        )
+                    )
+        return result
+
+    def get_ohlcv_stats(self, timeframe: str) -> dict:
+        """Return count of cached symbols and last refresh timestamp for a timeframe."""
+        tf = timeframe.strip().upper()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(DISTINCT symbol) AS cnt FROM ohlcv_candles WHERE timeframe = ?",
+                (tf,),
+            ).fetchone()
+            meta = conn.execute(
+                "SELECT value FROM cache_metadata WHERE key = ?",
+                (f"last_ohlcv_refresh_{tf}",),
+            ).fetchone()
+        return {
+            "timeframe": tf,
+            "symbols_count": int(row["cnt"]) if row else 0,
+            "last_refresh_at": str(meta["value"]) if meta else None,
+        }
+

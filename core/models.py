@@ -489,3 +489,15 @@ class CatalogSyncResult(BaseModel):
     total_unique_etfs: int
     custom_stocks_merged: int = 0
     synced_at: Optional[str] = None
+
+
+class OHLCVCandle(BaseModel):
+    """Single OHLCV candlestick bar (UTC epoch seconds)."""
+
+    timestamp: int
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float = 0.0
+

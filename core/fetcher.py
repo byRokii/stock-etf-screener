@@ -7,10 +7,12 @@ both underlying stocks and associated ETFs in a single batch HTTP request.
 from __future__ import annotations
 
 import math
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 import requests
 
@@ -21,6 +23,7 @@ from core.models import (
     ETFCatalogEntry,
     MarketQuote,
     NewsItem,
+    OHLCVCandle,
     StockCatalogEntry,
     utc_now_iso,
 )
@@ -28,6 +31,7 @@ from core.models import (
 TRADINGVIEW_SCANNER_BASE = "https://scanner.tradingview.com"
 TRADINGVIEW_SCANNER_URL = f"{TRADINGVIEW_SCANNER_BASE}/america/scan"
 YAHOO_SPARK_URL = "https://query1.finance.yahoo.com/v7/finance/spark"
+YAHOO_CHART_BASE_URL = "https://query1.finance.yahoo.com/v8/finance/chart"
 DEFAULT_TV_MARKETS = ("america", "korea", "china", "taiwan", "hongkong")
 FINNHUB_BASE_URL = "https://finnhub.io/api/v1"
 
@@ -780,6 +784,211 @@ def apply_live_price_overlay(
     return merged, overlaid
 
 
+_OHLCV_TF_PARAMS: dict[str, tuple[str, str]] = {
+    "1H": ("60m", "60d"),
+    "4H": ("60m", "60d"),
+    "1D": ("1d", "1y"),
+    "1W": ("1wk", "3y"),
+}
+
+
+def aggregate_ohlcv_4h(hourly_candles: list[OHLCVCandle]) -> list[OHLCVCandle]:
+    """Aggregate 1H OHLCV bars into session-aligned 4H candles (blocks of up to 4 bars per day)."""
+    if not hourly_candles:
+        return []
+    ordered = sorted(hourly_candles, key=lambda c: c.timestamp)
+    buckets: list[list[OHLCVCandle]] = []
+    current_bucket: list[OHLCVCandle] = []
+    current_day: Optional[date] = None
+
+    for bar in ordered:
+        bar_day = datetime.fromtimestamp(bar.timestamp, tz=timezone.utc).date()
+        if current_day is not None and (bar_day != current_day or len(current_bucket) >= 4):
+            buckets.append(current_bucket)
+            current_bucket = []
+        current_bucket.append(bar)
+        current_day = bar_day
+
+    if current_bucket:
+        buckets.append(current_bucket)
+
+    result: list[OHLCVCandle] = []
+    for grp in buckets:
+        result.append(
+            OHLCVCandle(
+                timestamp=grp[0].timestamp,
+                open=grp[0].open,
+                high=max(c.high for c in grp),
+                low=min(c.low for c in grp),
+                close=grp[-1].close,
+                volume=sum(c.volume for c in grp),
+            )
+        )
+    return result
+
+
+class YahooOHLCVFetcher:
+    """Zero-API-key multi-market OHLCV candlestick fetcher via Yahoo Finance v8 chart API.
+
+    Supports ``1H``, ``4H`` (aggregated from 60m bars), ``1D``, and ``1W`` across US,
+    Hong Kong, Korea, China, Taiwan, and ETFs with controlled thread-pool concurrency.
+    """
+
+    def __init__(
+        self,
+        base_url: str = YAHOO_CHART_BASE_URL,
+        timeout: float = 10.0,
+        max_retries: int = 2,
+        retry_backoff: float = 0.35,
+        session: Optional[requests.Session] = None,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+        self.max_retries = max_retries
+        self.retry_backoff = retry_backoff
+        self._fixed_session = session
+        self._thread_local = threading.local()
+
+    def _get_session(self) -> requests.Session:
+        if self._fixed_session is not None:
+            return self._fixed_session
+        sess = getattr(self._thread_local, "session", None)
+        if sess is None:
+            sess = requests.Session()
+            sess.headers.update(
+                {
+                    "User-Agent": (
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+                    ),
+                    "Accept": "application/json",
+                }
+            )
+            self._thread_local.session = sess
+        return sess
+
+    def fetch_symbol(
+        self,
+        symbol: str,
+        exchange: Optional[str] = None,
+        timeframe: str = "1D",
+    ) -> list[OHLCVCandle]:
+        """Fetch chronological OHLCV bars for a single canonical symbol and timeframe."""
+        tf = timeframe.strip().upper()
+        interval, rng = _OHLCV_TF_PARAMS.get(tf, ("1d", "1y"))
+        yf_sym = YahooLivePriceFetcher.to_yahoo_symbol(symbol, exchange)
+        url = f"{self.base_url}/{yf_sym}"
+
+        resp = _request_with_retry(
+            self._get_session(),
+            "GET",
+            url,
+            max_retries=self.max_retries,
+            backoff_seconds=self.retry_backoff,
+            params={"interval": interval, "range": rng},
+            timeout=self.timeout,
+        )
+        if resp.status_code == 404:
+            return []
+        resp.raise_for_status()
+        payload = resp.json()
+        results = (payload.get("chart") or {}).get("result") or []
+        if not results:
+            return []
+
+        entry = results[0]
+        timestamps = entry.get("timestamp") or []
+        quotes_list = (entry.get("indicators") or {}).get("quote") or []
+        if not timestamps or not quotes_list:
+            return []
+
+        q = quotes_list[0]
+        opens = q.get("open") or []
+        highs = q.get("high") or []
+        lows = q.get("low") or []
+        closes = q.get("close") or []
+        volumes = q.get("volume") or []
+
+        candles: list[OHLCVCandle] = []
+        n = min(len(timestamps), len(opens), len(highs), len(lows), len(closes))
+        for i in range(n):
+            ts = timestamps[i]
+            o = _to_float(opens[i])
+            h = _to_float(highs[i])
+            lo = _to_float(lows[i])
+            c = _to_float(closes[i])
+            v = _to_float(volumes[i]) if i < len(volumes) else 0.0
+            if ts is None or o is None or h is None or lo is None or c is None:
+                continue
+            if h < lo or o <= 0 or c <= 0:
+                continue
+            candles.append(
+                OHLCVCandle(
+                    timestamp=int(ts),
+                    open=o,
+                    high=h,
+                    low=lo,
+                    close=c,
+                    volume=v if (v is not None and v >= 0) else 0.0,
+                )
+            )
+
+        if tf == "4H":
+            return aggregate_ohlcv_4h(candles)
+        return candles
+
+    def fetch_batch(
+        self,
+        symbols_with_exchange: dict[str, Optional[str]],
+        timeframe: str = "1D",
+        max_workers: int = 8,
+        progress_callback: Optional[Callable[[int, int], None]] = None,
+    ) -> tuple[dict[str, list[OHLCVCandle]], list[str]]:
+        """Fetch OHLCV candles concurrently for multiple symbols."""
+        if not symbols_with_exchange:
+            return {}, []
+
+        items = list(symbols_with_exchange.items())
+        total = len(items)
+        fetched: dict[str, list[OHLCVCandle]] = {}
+        failed: list[str] = []
+        completed = 0
+
+        workers = 1 if self._fixed_session is not None else max(1, min(max_workers, total))
+
+        def _worker(sym: str, exch: Optional[str]) -> tuple[str, list[OHLCVCandle], bool]:
+            try:
+                bars = self.fetch_symbol(sym, exchange=exch, timeframe=timeframe)
+                return sym, bars, bool(bars)
+            except requests.RequestException:
+                return sym, [], False
+
+        if workers == 1:
+            for sym, exch in items:
+                s, bars, ok = _worker(sym, exch)
+                if ok:
+                    fetched[s] = bars
+                else:
+                    failed.append(s)
+                completed += 1
+                if progress_callback:
+                    progress_callback(completed, total)
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                futures = {executor.submit(_worker, sym, exch): sym for sym, exch in items}
+                for fut in as_completed(futures):
+                    s, bars, ok = fut.result()
+                    if ok:
+                        fetched[s] = bars
+                    else:
+                        failed.append(s)
+                    completed += 1
+                    if progress_callback:
+                        progress_callback(completed, total)
+
+        return fetched, sorted(failed)
+
+
 class MarketDataService:
     """High-level coordinator that fetches live snapshots and writes them to SQLite cache."""
 
@@ -789,11 +998,13 @@ class MarketDataService:
         tv_fetcher: Optional[TradingViewFetcher] = None,
         finnhub_client: Optional[FinnhubClient] = None,
         live_price_fetcher: Optional[YahooLivePriceFetcher] = None,
+        ohlcv_fetcher: Optional[YahooOHLCVFetcher] = None,
     ) -> None:
         self.cache = cache
         self.tv_fetcher = tv_fetcher or TradingViewFetcher()
         self.finnhub_client = finnhub_client or FinnhubClient()
         self.live_price_fetcher = live_price_fetcher or YahooLivePriceFetcher()
+        self.ohlcv_fetcher = ohlcv_fetcher or YahooOHLCVFetcher()
 
     def refresh(
         self,
@@ -908,3 +1119,35 @@ class MarketDataService:
         if errors and not report.success:
             report.errors = errors + report.errors
         return report
+
+    def refresh_ohlcv(
+        self,
+        symbols_with_exchange: dict[str, Optional[str]],
+        timeframe: str = "1D",
+        max_workers: int = 8,
+        progress_callback: Optional[Callable[[int, int], None]] = None,
+    ) -> tuple[int, list[str]]:
+        """Fetch OHLCV candles in parallel for all requested symbols and persist into SQLite."""
+        tf = timeframe.strip().upper()
+        fetched, failed = self.ohlcv_fetcher.fetch_batch(
+            symbols_with_exchange=symbols_with_exchange,
+            timeframe=tf,
+            max_workers=max_workers,
+            progress_callback=progress_callback,
+        )
+        stored = self.cache.upsert_ohlcv_batch(fetched, timeframe=tf)
+        return stored, failed
+
+    def refresh_ohlcv_single(
+        self,
+        symbol: str,
+        exchange: Optional[str] = None,
+        timeframe: str = "1D",
+    ) -> list[OHLCVCandle]:
+        """Fetch and persist OHLCV candles for one symbol on demand."""
+        tf = timeframe.strip().upper()
+        bars = self.ohlcv_fetcher.fetch_symbol(symbol, exchange=exchange, timeframe=tf)
+        if bars:
+            self.cache.upsert_ohlcv(symbol, timeframe=tf, candles=bars)
+        return bars
+

@@ -8,7 +8,9 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from core.models import ScreenerETFResult, ScreenerStockResult
+from core.cache import MarketCache
+from core.fetcher import MarketDataService
+from core.models import MarketQuote, ScreenerETFResult, ScreenerStockResult
 from core.screener import (
     combined_ema_matrix_to_dataframe,
     compute_ema_summary,
@@ -16,6 +18,7 @@ from core.screener import (
     etf_ema_matrix_to_dataframe,
 )
 from ui.rsi_view import render_rsi_view
+from ui.smc_view import render_smc_view
 
 
 def _style_pct_distance(val: object) -> str:
@@ -290,14 +293,21 @@ def render_technical_view(
     active_timeframe: str = "1D",
     active_ema_timeframe: str = "1D",
     etf_results: Optional[list[ScreenerETFResult]] = None,
+    quotes: Optional[dict[str, MarketQuote]] = None,
+    cache: Optional[MarketCache] = None,
+    data_service: Optional[MarketDataService] = None,
 ) -> None:
-    """Render the unified Análisis Técnico tab with separate Multi-TF RSI and EMAs spaces for Stocks/ETFs."""
-    top_left, top_right = st.columns([2.2, 1.5], vertical_alignment="center")
+    """Render the unified Análisis Técnico tab with Multi-TF RSI, EMAs, and Smart Money (SMC)."""
+    top_left, top_right = st.columns([2.6, 1.2], vertical_alignment="center")
     with top_left:
         section = (
             st.segmented_control(
                 "Sección de Análisis Técnico",
-                options=["Monitor RSI (Multi-TF)", "EMAs (Multi-TF) y Drawdown 52W"],
+                options=[
+                    "Monitor RSI (Multi-TF)",
+                    "EMAs (Multi-TF) y Drawdown 52W",
+                    "Smart Money (SMC)",
+                ],
                 default="Monitor RSI (Multi-TF)",
                 key="tech_active_subview",
                 label_visibility="collapsed",
@@ -309,11 +319,11 @@ def render_technical_view(
             st.segmented_control(
                 "Universo técnico",
                 options=["Acciones", "ETFs", "Todos"],
-                default="Acciones",
+                default="Todos",
                 key="tech_universe_mode",
                 label_visibility="collapsed",
             )
-            or "Acciones"
+            or "Todos"
         )
 
     st.markdown("")
@@ -324,10 +334,22 @@ def render_technical_view(
             etf_results=etf_results,
             universe_mode=universe_mode,
         )
-    else:
+    elif section == "EMAs (Multi-TF) y Drawdown 52W":
         _render_ema_workspace(
             results=results,
             active_ema_timeframe=active_ema_timeframe,
             etf_results=etf_results,
+            universe_mode=universe_mode,
+        )
+    else:
+        if cache is None or data_service is None:
+            st.warning("Servicio de velas OHLCV no inicializado.")
+            return
+        render_smc_view(
+            results=results,
+            etf_results=etf_results,
+            quotes=quotes or {},
+            cache=cache,
+            data_service=data_service,
             universe_mode=universe_mode,
         )

@@ -635,11 +635,15 @@ def main() -> None:
             )
 
     with tab_tech:
+        _, _, cache_svc, data_svc = _get_services()
         render_technical_view(
             results=results,
             active_timeframe=rsi_tf,
             active_ema_timeframe=ema_tf,
             etf_results=etf_results,
+            quotes=quotes,
+            cache=cache_svc,
+            data_service=data_svc,
         )
 
     with tab_earnings:
