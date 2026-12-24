@@ -9,7 +9,7 @@ Detects:
 - FVG (Fair Value Gaps / 3-candle imbalances) with mitigation tracking
 - BSL / SSL (Buy-Side & Sell-Side Liquidity), Equal Highs (EQH), Equal Lows (EQL),
   and Liquidity Sweeps
-- Multi-factor Confluence Scoring combining SMC + RSI + EMAs + RVOL + 52W Drawdown
+- Multi-factor Confluence Scoring combining SMC + RSI + EMAs + RVOL
 """
 
 from __future__ import annotations
@@ -564,7 +564,7 @@ def _score_confluences(
         tags.append(f"EQL {analysis.nearest_ssl.dist_pct:+.1f}%" if analysis.nearest_ssl.dist_pct is not None else "EQL")
         bear_pts += 1
 
-    # 5. Technical indicator confluences from MarketQuote (RSI, EMAs, RVOL, Drawdown 52W)
+    # 5. Technical indicator confluences from MarketQuote (RSI, EMAs, RVOL)
     if quote is not None:
         rsi = quote.get_rsi(timeframe)
         if rsi is not None:
@@ -597,9 +597,6 @@ def _score_confluences(
                 bull_pts += 1
             elif bear_pts > bull_pts:
                 bear_pts += 1
-
-        if quote.drawdown_52w_pct is not None and quote.drawdown_52w_pct <= -25.0:
-            tags.append(f"DD52W {quote.drawdown_52w_pct:.0f}%")
 
     analysis.confluences = tags
     if bull_pts == 0 and bear_pts == 0:

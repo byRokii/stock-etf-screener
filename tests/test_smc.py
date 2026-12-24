@@ -167,6 +167,7 @@ def test_smc_liquidity_eqh_and_ssl_sweep_with_confluences() -> None:
         rvol=2.1,
         rsi_1d=29.0,
         ema_200=102.0,
+        high_52w=200.0,
         currency="USD",
     )
     analysis = analyze_smc("NVDA", candles, timeframe="1D", swing_length=2, quote=quote)
@@ -178,6 +179,7 @@ def test_smc_liquidity_eqh_and_ssl_sweep_with_confluences() -> None:
     assert analysis.recent_sweep.bars_ago == 0
     assert analysis.confluence_score >= 4
     assert analysis.confluence_bias == "Alcista"
+    assert not any("DD52W" in tag for tag in analysis.confluences)
 
     summary = compute_smc_summary([analysis])
     assert summary["total"] == 1
