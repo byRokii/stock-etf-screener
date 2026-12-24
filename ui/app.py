@@ -23,6 +23,7 @@ from core.screener import (
     screen_etfs,
     screen_stocks,
 )
+from core.updater import get_app_version
 from ui.earnings_view import render_earnings_view
 from ui.settings_view import render_settings_view
 from ui.sidebar import render_sidebar
@@ -74,6 +75,21 @@ _CUSTOM_CSS = """
     background: #131926;
     color: #CBD5E1;
     white-space: nowrap;
+  }
+  .version-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 9px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 700;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    letter-spacing: 0.03em;
+    border: 1px solid rgba(0, 212, 170, 0.35);
+    background: rgba(0, 212, 170, 0.10);
+    color: #00D4AA;
+    white-space: nowrap;
+    line-height: 1.2;
   }
   .status-dot-live {
     width: 8px;
@@ -384,14 +400,18 @@ def main() -> None:
     if "cfg_auto_refresh_sec" not in st.session_state:
         st.session_state["cfg_auto_refresh_sec"] = _seconds_to_cfg_label(active_refresh_sec)
 
+    app_version = get_app_version()
     hdr_left, hdr_auto, hdr_status, hdr_btn = st.columns(
-        [1.75, 1.95, 1.80, 0.75],
+        [2.05, 1.85, 1.70, 0.70],
         vertical_alignment="center",
     )
     with hdr_left:
         st.markdown(
-            '<h2 style="margin:0;padding:0;font-size:1.75rem;font-weight:800;color:#F8FAFC;">'
-            "Stock &amp; ETF Screener</h2>",
+            '<div style="display:flex;align-items:center;gap:10px;flex-wrap:nowrap;">'
+            '<h2 style="margin:0;padding:0;font-size:1.65rem;font-weight:800;color:#F8FAFC;white-space:nowrap;">'
+            "Stock &amp; ETF Screener</h2>"
+            f'<span class="version-badge" title="Versión instalada actual">v{app_version}</span>'
+            "</div>",
             unsafe_allow_html=True,
         )
     with hdr_auto:

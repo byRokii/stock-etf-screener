@@ -1,6 +1,6 @@
 [project]
 name = "stock-etf-screener"
-version = "1.7.0"
+version = "1.7.1"
 description = "Local modular and portable Stock & ETF Screener with linked Single-Stock, Sector, and Index ETFs"
 readme = "README.md"
 requires-python = ">=3.11"
