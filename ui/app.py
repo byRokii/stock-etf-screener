@@ -28,6 +28,7 @@ from ui.earnings_view import render_earnings_view
 from ui.settings_view import render_settings_view
 from ui.sidebar import render_sidebar
 from ui.technical_view import render_technical_view
+from ui.trades_view import render_trades_view
 
 st.set_page_config(
     page_title="Stock & ETF Screener",
@@ -482,9 +483,10 @@ def main() -> None:
             "Haz clic en **Actualizar** (arriba a la derecha) para poblar tu caché local."
         )
 
-    tab_screener, tab_tech, tab_earnings, tab_settings = st.tabs(
+    tab_screener, tab_trades, tab_tech, tab_earnings, tab_settings = st.tabs(
         [
             "Acciones y ETFs",
+            "Trades",
             "Análisis Técnico",
             "Calendario Earnings",
             "Configuración y Catálogo",
@@ -634,8 +636,18 @@ def main() -> None:
                 key="unified_assets_table",
             )
 
+    _, _, cache_svc, data_svc = _get_services()
+
+    with tab_trades:
+        render_trades_view(
+            results=results,
+            etf_results=etf_results,
+            quotes=quotes,
+            cache=cache_svc,
+            data_service=data_svc,
+        )
+
     with tab_tech:
-        _, _, cache_svc, data_svc = _get_services()
         render_technical_view(
             results=results,
             active_timeframe=rsi_tf,
